@@ -113,7 +113,7 @@ const login = async (req, res) => {
   try {
     const { data: user, error } = await supabase
       .from("users")
-      .select("username, email, userid, password, firstname, lastname, google_id")
+      .select("username, email, userid, password, firstname, lastname")
       .eq("email", email)
       .maybeSingle();
 
@@ -167,12 +167,12 @@ const checkUser = async (req, res) => {
 };
 
 const googleLogin = async (req, res) => {
-  const { credential } = req.body;
+  const { credential, access_token } = req.body;
 
-  if (!credential) {
-    return res
-      .status(StatusCodes.BAD_REQUEST)
-      .json({ message: "Google credential is required" });
+  if (!credential && !access_token) {
+    return res.status(StatusCodes.BAD_REQUEST).json({
+      message: "Google credential or access_token is required",
+    });
   }
 
   if (!googleClientId) {
@@ -183,29 +183,58 @@ const googleLogin = async (req, res) => {
   }
 
   try {
-    const ticket = await googleClient.verifyIdToken({
-      idToken: credential,
-      audience: googleClientId,
-    });
-    const payload = ticket.getPayload();
+    let googleId;
+    let email;
+    let firstname;
+    let lastname;
+    let picture = null;
+    let emailVerified = true;
 
-    if (!payload?.email || !payload?.sub) {
+    if (credential) {
+      const ticket = await googleClient.verifyIdToken({
+        idToken: credential,
+        audience: googleClientId,
+      });
+      const payload = ticket.getPayload();
+      googleId = payload?.sub;
+      email = payload?.email?.toLowerCase();
+      firstname = (payload?.given_name || "Google").slice(0, 20);
+      lastname = (payload?.family_name || "User").slice(0, 20);
+      picture = payload?.picture || null;
+      emailVerified = payload?.email_verified !== false;
+    } else {
+      const userInfoRes = await fetch(
+        "https://www.googleapis.com/oauth2/v3/userinfo",
+        { headers: { Authorization: `Bearer ${access_token}` } }
+      );
+      if (!userInfoRes.ok) {
+        return res
+          .status(StatusCodes.UNAUTHORIZED)
+          .json({ message: "Invalid Google access token" });
+      }
+      const profile = await userInfoRes.json();
+      googleId = profile.sub;
+      email = profile.email?.toLowerCase();
+      firstname = (profile.given_name || "Google").slice(0, 20);
+      lastname = (profile.family_name || "User").slice(0, 20);
+      picture = profile.picture || null;
+      emailVerified = profile.email_verified !== false;
+    }
+
+    if (!email || !googleId) {
       return res
         .status(StatusCodes.UNAUTHORIZED)
         .json({ message: "Invalid Google token" });
     }
 
-    if (payload.email_verified === false) {
+    if (!emailVerified) {
       return res
         .status(StatusCodes.UNAUTHORIZED)
         .json({ message: "Google email is not verified" });
     }
 
-    const googleId = payload.sub;
-    const email = payload.email.toLowerCase();
-    const firstname = (payload.given_name || "Google").slice(0, 20);
-    const lastname = (payload.family_name || "User").slice(0, 20);
-    const picture = payload.picture || null;
+    const schemaHint =
+      "Run this SQL once in Supabase → SQL Editor: ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255); ALTER TABLE users ALTER COLUMN password DROP NOT NULL; ALTER TABLE users ALTER COLUMN email TYPE VARCHAR(255);";
 
     let { data: user, error: byGoogleError } = await supabase
       .from("users")
@@ -213,7 +242,14 @@ const googleLogin = async (req, res) => {
       .eq("google_id", googleId)
       .maybeSingle();
 
-    if (byGoogleError) throw byGoogleError;
+    if (byGoogleError) {
+      if (/google_id|schema cache|PGRST204/i.test(byGoogleError.message || "")) {
+        return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+          message: `Database is missing Google login columns. ${schemaHint}`,
+        });
+      }
+      throw byGoogleError;
+    }
 
     if (!user) {
       const { data: byEmail, error: byEmailError } = await supabase
@@ -222,7 +258,14 @@ const googleLogin = async (req, res) => {
         .eq("email", email)
         .maybeSingle();
 
-      if (byEmailError) throw byEmailError;
+      if (byEmailError) {
+        if (/google_id|schema cache|PGRST204/i.test(byEmailError.message || "")) {
+          return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+            message: `Database is missing Google login columns. ${schemaHint}`,
+          });
+        }
+        throw byEmailError;
+      }
 
       if (byEmail) {
         const updates = { google_id: googleId };
@@ -237,10 +280,19 @@ const googleLogin = async (req, res) => {
           .select("userid, username, email, google_id, profile_picture")
           .single();
 
-        if (linkError) throw linkError;
+        if (linkError) {
+          if (/google_id|schema cache|PGRST204/i.test(linkError.message || "")) {
+            return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+              message: `Database is missing Google login columns. ${schemaHint}`,
+            });
+          }
+          throw linkError;
+        }
         user = linked;
       } else {
-        const username = await ensureUniqueUsername(makeUsernameFromEmail(email));
+        const username = await ensureUniqueUsername(
+          makeUsernameFromEmail(email)
+        );
         const { data: created, error: createError } = await supabase
           .from("users")
           .insert({
@@ -255,7 +307,18 @@ const googleLogin = async (req, res) => {
           .select("userid, username, email, google_id, profile_picture")
           .single();
 
-        if (createError) throw createError;
+        if (createError) {
+          if (
+            /google_id|null value in column \"password\"|schema cache|PGRST204/i.test(
+              createError.message || ""
+            )
+          ) {
+            return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+              message: `Database is missing Google login columns. ${schemaHint}`,
+            });
+          }
+          throw createError;
+        }
         user = created;
       }
     }
@@ -274,6 +337,12 @@ const googleLogin = async (req, res) => {
     });
   } catch (error) {
     console.error("Google login error:", error);
+    if (/google_id/i.test(error.message || "")) {
+      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+        message:
+          "Database is missing google_id. Run server/DB/google_auth.sql in Supabase SQL Editor, then try again.",
+      });
+    }
     return res.status(StatusCodes.UNAUTHORIZED).json({
       message: error.message || "Google authentication failed",
     });
