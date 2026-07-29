@@ -10,6 +10,17 @@ function pickEnv(...keys) {
   return "";
 }
 
+export function getSupabaseConfig() {
+  const url = pickEnv("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL");
+  const key = pickEnv(
+    "SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+  );
+
+  return { url, key };
+}
+
 export function getGoogleClientId() {
   return pickEnv(
     "GOOGLE_CLIENT_ID",
@@ -29,7 +40,6 @@ export function getGoogleClientSecret() {
   );
 }
 
-
 export function assertSupabaseConfig() {
   const { url, key } = getSupabaseConfig();
   const missing = [];
@@ -44,7 +54,7 @@ export function assertSupabaseConfig() {
     : "Add them to server/.env locally.";
 
   const related = Object.keys(process.env)
-    .filter((k) => /SUPABASE|JWT|GROQ|CLIENT/i.test(k))
+    .filter((k) => /SUPABASE|JWT|GROQ|CLIENT|GOOGLE/i.test(k))
     .sort();
 
   console.error(
