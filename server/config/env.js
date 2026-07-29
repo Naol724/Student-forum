@@ -10,16 +10,25 @@ function pickEnv(...keys) {
   return "";
 }
 
-export function getSupabaseConfig() {
-  const url = pickEnv("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL");
-  const key = pickEnv(
-    "SUPABASE_PUBLISHABLE_KEY",
-    "SUPABASE_ANON_KEY",
-    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+export function getGoogleClientId() {
+  return pickEnv(
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENTID",
+    "Client_ID",
+    "CLIENT_ID",
+    "VITE_GOOGLE_CLIENT_ID"
   );
-
-  return { url, key };
 }
+
+export function getGoogleClientSecret() {
+  return pickEnv(
+    "GOOGLE_CLIENT_SECRET",
+    "GOOGLE_CLIENTSECRET",
+    "Client_secret",
+    "CLIENT_SECRET"
+  );
+}
+
 
 export function assertSupabaseConfig() {
   const { url, key } = getSupabaseConfig();

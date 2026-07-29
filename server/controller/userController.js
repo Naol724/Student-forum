@@ -10,14 +10,14 @@ import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
 import { OAuth2Client } from "google-auth-library";
+import { getGoogleClientId } from "../config/env.js";
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const uploadsRoot = path.join(__dirname, "..", "uploads", "profile-pictures");
 
-const googleClientId =
-  process.env.GOOGLE_CLIENT_ID || process.env.Client_ID || "";
+const googleClientId = getGoogleClientId();
 const googleClient = new OAuth2Client(googleClientId);
 
 function makeUsernameFromEmail(email = "") {
@@ -178,7 +178,7 @@ const googleLogin = async (req, res) => {
   if (!googleClientId) {
     return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
       message:
-        "Google login is not configured. Set GOOGLE_CLIENT_ID on the server.",
+        "Google login is not configured on the API server. On Render → Environment, add GOOGLE_CLIENT_ID, Save, and redeploy.",
     });
   }
 

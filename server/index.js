@@ -11,6 +11,7 @@ import questionRoutes from "./routes/questionRoute.js";
 import chatRoutes from "./routes/chatRoutes.js";
 import { testConnection } from "./DB/dbconfig.js";
 import authMiddleware from "./middleware/authMiddleware.js";
+import { getGoogleClientId } from "./config/env.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -99,6 +100,11 @@ async function startServer() {
   server.on("listening", () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`Allowed frontend: ${clientUrl}`);
+    console.log(
+      getGoogleClientId()
+        ? "Google login: configured"
+        : "Google login: MISSING GOOGLE_CLIENT_ID (set it on Render Environment)"
+    );
   });
 
   server.on("error", (err) => {
