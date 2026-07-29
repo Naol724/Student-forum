@@ -1,20 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import dotenv from "dotenv";
+import { assertSupabaseConfig } from "../config/env.js";
 
-dotenv.config();
-
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_PUBLISHABLE_KEY;
-
-if (!supabaseUrl || !supabaseKey) {
-  throw new Error(
-    "Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY. " +
-      "Locally: add them to server/.env. " +
-      "On Render: Dashboard → your service → Environment → add both variables, then redeploy."
-  );
-}
-
-const supabase = createClient(supabaseUrl, supabaseKey);
+const { url, key } = assertSupabaseConfig();
+const supabase = createClient(url, key);
 
 export async function testConnection() {
   const { error } = await supabase.from("users").select("userid").limit(1);
