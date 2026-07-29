@@ -323,7 +323,10 @@ const forgotPassword = async (req, res) => {
       },
     });
 
-    const resetLink = `https://evangadiforum.birhann.com/reset-password/${resetToken}`;
+    const frontendUrl = (
+      process.env.CLIENT_URL || "http://localhost:5173"
+    ).replace(/\/$/, "");
+    const resetLink = `${frontendUrl}/reset-password/${resetToken}`;
 
     await transporter.sendMail({
       from: '"Evangadi Forum" <noreply@yourapp.com>',

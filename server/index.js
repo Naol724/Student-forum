@@ -17,16 +17,45 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 
-app.use(cors());
+const clientUrl = (process.env.CLIENT_URL || "http://localhost:5173").replace(
+  /\/$/,
+  ""
+);
+
+const allowedOrigins = [
+  clientUrl,
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+].filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow non-browser tools (no Origin) and known frontends
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      // Allow Vercel preview deployments for this project
+      if (/^https:\/\/.*\.vercel\.app$/i.test(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
+    credentials: true,
+  })
+);
+
 app.use(express.json());
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 const PORT = process.env.PORT || 5500;
 
 app.get("/", (req, res) => {
-  res.send(
-    "Evangadi Forum API is running. Open the frontend at http://localhost:5173"
-  );
+  res.json({
+    message: "Evangadi Forum API is running",
+    frontend: clientUrl,
+    health: "/test",
+  });
 });
 
 app.get("/test", (req, res) => {
@@ -41,6 +70,9 @@ app.use("/api/answer", authMiddleware, answerRoutes);
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError || err.message?.includes("image")) {
     return res.status(400).json({ message: err.message });
+  }
+  if (err.message?.startsWith("CORS blocked")) {
+    return res.status(403).json({ message: err.message });
   }
   console.error(err);
   return res.status(500).json({ message: err.message || "Server error" });
@@ -65,15 +97,15 @@ async function startServer() {
   const server = app.listen(PORT, "0.0.0.0");
 
   server.on("listening", () => {
-    console.log(`Server running on: http://localhost:${PORT}`);
+    console.log(`Server running on port ${PORT}`);
+    console.log(`Allowed frontend: ${clientUrl}`);
   });
 
   server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
       console.error(
         `Port ${PORT} is already in use.\n` +
-          `Close the other Node process first, then run npm start again.\n` +
-          `Tip (PowerShell): Get-NetTCPConnection -LocalPort ${PORT} | Select OwningProcess`
+          `Close the other Node process first, then run npm start again.`
       );
     } else {
       console.error("Server failed to start:", err.message);

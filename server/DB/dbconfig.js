@@ -8,7 +8,9 @@ const supabaseKey = process.env.SUPABASE_PUBLISHABLE_KEY;
 
 if (!supabaseUrl || !supabaseKey) {
   throw new Error(
-    "Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in server/.env"
+    "Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY. " +
+      "Locally: add them to server/.env. " +
+      "On Render: Dashboard → your service → Environment → add both variables, then redeploy."
   );
 }
 
