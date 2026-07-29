@@ -5,7 +5,7 @@ import styles from "./answer.module.css";
 import { toast } from "react-toastify";
 import { AppState } from "../../App";
 import { MdEdit, MdDelete } from "react-icons/md";
-import { API_BASE_URL } from "../../Data/data";
+import { API_BASE_URL, getMediaUrl } from "../../Data/data";
 
 function Answer() {
   const { question_id } = useParams();
@@ -230,7 +230,7 @@ function Answer() {
                 <div className={styles.avatar}>
                   {ans?.profile_picture ? (
                     <img
-                      src={`${API_BASE_URL}${ans?.profile_picture}`}
+                      src={getMediaUrl(ans?.profile_picture)}
                       alt="Profile"
                       className={styles.profile_image}
                     />

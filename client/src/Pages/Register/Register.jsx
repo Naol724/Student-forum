@@ -6,6 +6,7 @@ import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined
 import { useNavigate } from "react-router-dom";
 import { Link } from "react-router-dom";
 import { AppState } from "../../App";
+import GoogleLoginButton from "../../components/GoogleLoginButton/GoogleLoginButton";
 const Register = () => {
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [error, setError] = useState("");
@@ -142,6 +143,8 @@ if (
           <button className={styles.register_button} type="submit">
             Agree and Join
           </button>
+
+          <GoogleLoginButton onError={setError} />
 
           <p className={styles.form_text}>
             I agree to the{" "}

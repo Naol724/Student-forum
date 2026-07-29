@@ -5,7 +5,7 @@ import { toast } from "react-toastify";
 import { IoIosContact, IoMdCamera } from "react-icons/io";
 import styles from "./profile.module.css";
 import { useNavigate } from "react-router-dom";
-import { API_BASE_URL } from "../../Data/data";
+import { API_BASE_URL, getMediaUrl } from "../../Data/data";
 
 function Profile() {
   const navigate = useNavigate();
@@ -132,7 +132,7 @@ function Profile() {
     if (profilePicture) {
       return (
         <img
-          src={`${API_BASE_URL}${profilePicture}`}
+          src={getMediaUrl(profilePicture)}
           alt="Profile"
           className={styles.profileImage}
         />

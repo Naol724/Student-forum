@@ -9,11 +9,52 @@ import fs from "fs";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
+import { OAuth2Client } from "google-auth-library";
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const uploadsRoot = path.join(__dirname, "..", "uploads", "profile-pictures");
+
+const googleClientId =
+  process.env.GOOGLE_CLIENT_ID || process.env.Client_ID || "";
+const googleClient = new OAuth2Client(googleClientId);
+
+function makeUsernameFromEmail(email = "") {
+  const base = String(email)
+    .split("@")[0]
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 16);
+  return base || `user${Date.now().toString().slice(-6)}`;
+}
+
+async function ensureUniqueUsername(baseUsername) {
+  let candidate = baseUsername.slice(0, 20);
+  let attempt = 0;
+
+  while (attempt < 20) {
+    const { data, error } = await supabase
+      .from("users")
+      .select("userid")
+      .eq("username", candidate)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return candidate;
+    attempt += 1;
+    const suffix = String(attempt);
+    candidate = `${baseUsername.slice(0, Math.max(1, 20 - suffix.length))}${suffix}`;
+  }
+
+  return `u${Date.now().toString().slice(-19)}`;
+}
+
+function issueToken(user) {
+  return jwt.sign(
+    { username: user.username, userid: user.userid },
+    process.env.JWT_SECRET,
+    { expiresIn: "1d" }
+  );
+}
 
 async function register(req, res) {
   const { username, firstname, lastname, email, password } = req.body;
@@ -72,7 +113,7 @@ const login = async (req, res) => {
   try {
     const { data: user, error } = await supabase
       .from("users")
-      .select("username, email, userid, password, firstname, lastname")
+      .select("username, email, userid, password, firstname, lastname, google_id")
       .eq("email", email)
       .maybeSingle();
 
@@ -82,6 +123,12 @@ const login = async (req, res) => {
       return res
         .status(StatusCodes.UNAUTHORIZED)
         .json({ msg: "Invalid Credentials" });
+    }
+
+    if (!user.password) {
+      return res.status(StatusCodes.UNAUTHORIZED).json({
+        msg: "This account uses Google Sign-In. Please continue with Google.",
+      });
     }
 
     const isPasswordCorrect = await bcrypt.compare(password, user.password);
@@ -117,6 +164,120 @@ const checkUser = async (req, res) => {
   return res
     .status(StatusCodes.OK)
     .json({ message: "valid user", username, userid });
+};
+
+const googleLogin = async (req, res) => {
+  const { credential } = req.body;
+
+  if (!credential) {
+    return res
+      .status(StatusCodes.BAD_REQUEST)
+      .json({ message: "Google credential is required" });
+  }
+
+  if (!googleClientId) {
+    return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+      message:
+        "Google login is not configured. Set GOOGLE_CLIENT_ID on the server.",
+    });
+  }
+
+  try {
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: googleClientId,
+    });
+    const payload = ticket.getPayload();
+
+    if (!payload?.email || !payload?.sub) {
+      return res
+        .status(StatusCodes.UNAUTHORIZED)
+        .json({ message: "Invalid Google token" });
+    }
+
+    if (payload.email_verified === false) {
+      return res
+        .status(StatusCodes.UNAUTHORIZED)
+        .json({ message: "Google email is not verified" });
+    }
+
+    const googleId = payload.sub;
+    const email = payload.email.toLowerCase();
+    const firstname = (payload.given_name || "Google").slice(0, 20);
+    const lastname = (payload.family_name || "User").slice(0, 20);
+    const picture = payload.picture || null;
+
+    let { data: user, error: byGoogleError } = await supabase
+      .from("users")
+      .select("userid, username, email, google_id, profile_picture")
+      .eq("google_id", googleId)
+      .maybeSingle();
+
+    if (byGoogleError) throw byGoogleError;
+
+    if (!user) {
+      const { data: byEmail, error: byEmailError } = await supabase
+        .from("users")
+        .select("userid, username, email, google_id, profile_picture")
+        .eq("email", email)
+        .maybeSingle();
+
+      if (byEmailError) throw byEmailError;
+
+      if (byEmail) {
+        const updates = { google_id: googleId };
+        if (!byEmail.profile_picture && picture) {
+          updates.profile_picture = picture;
+        }
+
+        const { data: linked, error: linkError } = await supabase
+          .from("users")
+          .update(updates)
+          .eq("userid", byEmail.userid)
+          .select("userid, username, email, google_id, profile_picture")
+          .single();
+
+        if (linkError) throw linkError;
+        user = linked;
+      } else {
+        const username = await ensureUniqueUsername(makeUsernameFromEmail(email));
+        const { data: created, error: createError } = await supabase
+          .from("users")
+          .insert({
+            username,
+            firstname,
+            lastname,
+            email,
+            password: null,
+            google_id: googleId,
+            profile_picture: picture,
+          })
+          .select("userid, username, email, google_id, profile_picture")
+          .single();
+
+        if (createError) throw createError;
+        user = created;
+      }
+    }
+
+    const token = issueToken(user);
+
+    return res.status(StatusCodes.OK).json({
+      msg: "Google login successful",
+      token,
+      user: {
+        userid: user.userid,
+        username: user.username,
+        email: user.email,
+        profile_picture: user.profile_picture,
+      },
+    });
+  } catch (error) {
+    console.error("Google login error:", error);
+    return res.status(StatusCodes.UNAUTHORIZED).json({
+      message: error.message || "Google authentication failed",
+    });
+  }
 };
 
 const storage = multer.diskStorage({
@@ -398,6 +559,7 @@ const resetPassword = async (req, res) => {
 
 export {
   login,
+  googleLogin,
   checkUser,
   register,
   forgotPassword,

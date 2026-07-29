@@ -14,7 +14,7 @@ import { MdEdit, MdDelete } from "react-icons/md";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import { toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
-import { API_BASE_URL } from "../../Data/data";
+import { API_BASE_URL, getMediaUrl } from "../../Data/data";
 
 const Home = () => {
   const { user } = useContext(AppState);
@@ -255,7 +255,7 @@ const Home = () => {
                     <div className={classes["user"]}>
                       {q?.profile_picture ? (
                         <img
-                          src={`${API_BASE_URL}${q?.profile_picture}`}
+                          src={getMediaUrl(q?.profile_picture)}
                           alt="Profile"
                           className={classes.profile_image}
                         />

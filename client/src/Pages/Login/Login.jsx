@@ -5,6 +5,7 @@ import classes from "./Login.module.css";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
 import { AppState } from "../../App";
+import GoogleLoginButton from "../../components/GoogleLoginButton/GoogleLoginButton";
 
 function Login() {
   const navigate = useNavigate();
@@ -30,7 +31,6 @@ function Login() {
         password,
       });
       localStorage.setItem("token", data.token);
-      
       navigate("/");
     } catch (error) {
       const errorMessage = error?.response?.data?.msg || error.message;
@@ -90,6 +90,8 @@ function Login() {
           Login
         </button>
       </form>
+
+      <GoogleLoginButton onError={setError} />
     </section>
   );
 }

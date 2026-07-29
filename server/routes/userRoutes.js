@@ -2,6 +2,7 @@ import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
 import {
   login,
+  googleLogin,
   register,
   checkUser,
   upload,
@@ -11,11 +12,11 @@ import {
   resetPassword,
   getProfilePicture,
 } from "../controller/userController.js";
-import {} from "../controller/userController.js";
 
 const router = express.Router();
 
 router.post("/login", login);
+router.post("/google", googleLogin);
 router.get("/check", authMiddleware, checkUser);
 router.post("/register", register);
 router.post(

@@ -4,7 +4,7 @@ import { AppState } from "../../App";
 import logo from "../../assets/EvangadiLogo.jpeg";
 import { IoIosContact } from "react-icons/io";
 import styles from "./header.module.css";
-import { API_BASE_URL } from "../../Data/data.js";
+import { API_BASE_URL, getMediaUrl } from "../../Data/data.js";
 
 const Header = () => {
   const { user, setUser } = useContext(AppState);
@@ -64,7 +64,7 @@ const Header = () => {
               >
                 {user.profile_picture ? (
                   <img
-                    src={`${API_BASE_URL}${user.profile_picture}`}
+                    src={getMediaUrl(user.profile_picture)}
                     alt="Profile"
                   />
                 ) : (
