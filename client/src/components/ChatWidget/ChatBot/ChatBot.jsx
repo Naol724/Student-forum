@@ -47,7 +47,7 @@ function ChatBot({ onClose }) {
               <ChatMessages messages={messages} setMessages={setMessages} />
 
               {/* Show error with the retry logic */}
-              {error && <ChatError onRetry={retryLastMessage} />}
+              {error && <ChatError message={error} onRetry={retryLastMessage} />}
 
               {/* Show typing dots while waiting for API */}
               {isBotTyping && <TypingIndicator />}
@@ -56,10 +56,7 @@ function ChatBot({ onClose }) {
         </div>
 
         {/* Input area handles sending and disabling itself while bot types */}
-        <ChatInput
-          onSubmit={sendMessage}
-          isBotTyping={isBotTyping || historyLoadingError}
-        />
+        <ChatInput onSubmit={sendMessage} isBotTyping={isBotTyping} />
       </div>
     </div>
   );

@@ -1,32 +1,48 @@
-import dbConnection from "../DB/dbconfig.js";
+import supabase from "../DB/dbconfig.js";
 import { StatusCodes } from "http-status-codes";
 import xss from "xss";
 
+function flattenQuestion(row) {
+  const user = row.users || {};
+  return {
+    questionid: row.questionid,
+    title: row.title,
+    description: row.description,
+    tag: row.tag,
+    userid: row.userid,
+    created_at: row.created_at,
+    username: user.username,
+    firstname: user.firstname,
+    lastname: user.lastname,
+    profile_picture: user.profile_picture,
+  };
+}
+
 async function getAllQuestions(req, res) {
-  console.log("getAllQuestions called"); // Debug log
   try {
-    // Get all questions from the database (updated to handle missing created_at column)
-    const [questions] = await dbConnection.execute(
-      `SELECT 
-        q.questionid,
-        q.title,
-        q.description,
-        q.tag,
-        q.userid,
-        u.username,
-        u.firstname,
-        u.lastname,
+    const { data: questions, error } = await supabase
+      .from("questions")
+      .select(
+        `
+        questionid,
+        title,
+        description,
+        tag,
+        userid,
         created_at,
-        u.profile_picture
-      FROM questions q 
-      JOIN users u ON q.userid = u.userid 
-      ORDER BY q.questionid DESC`
-    );
+        users!inner (
+          username,
+          firstname,
+          lastname,
+          profile_picture
+        )
+      `
+      )
+      .order("questionid", { ascending: false });
 
-    console.log("Questions found:", questions.length); // Debug log
+    if (error) throw error;
 
-    // Check if the questions array is empty
-    if (questions.length === 0) {
+    if (!questions || questions.length === 0) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "No questions found.",
       });
@@ -34,10 +50,10 @@ async function getAllQuestions(req, res) {
 
     return res.status(StatusCodes.OK).json({
       message: "Questions retrieved successfully",
-      questions: questions,
+      questions: questions.map(flattenQuestion),
     });
   } catch (error) {
-    console.error("Database error:", error); // Debug log
+    console.error("Database error:", error);
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
       message: "An unexpected error occurred",
       error: error.message,
@@ -45,28 +61,32 @@ async function getAllQuestions(req, res) {
   }
 }
 
-// get a single question
 async function getSingleQuestion(req, res) {
   const { questionid } = req.params;
   try {
-    const [question] = await dbConnection.execute(
-      `SELECT 
-        q.questionid,
-        q.title,
-        q.description,
-        q.tag,
-        q.userid,
-        u.username,
-        u.firstname,
-        u.lastname,
-        NOW() as created_at
-      FROM questions q 
-      JOIN users u ON q.userid = u.userid 
-      WHERE q.questionid = ?`,
-      [questionid]
-    );
-    // if the questioon not found
-    if (question.length === 0) {
+    const { data: question, error } = await supabase
+      .from("questions")
+      .select(
+        `
+        questionid,
+        title,
+        description,
+        tag,
+        userid,
+        created_at,
+        users!inner (
+          username,
+          firstname,
+          lastname
+        )
+      `
+      )
+      .eq("questionid", questionid)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Question not found.",
       });
@@ -74,7 +94,7 @@ async function getSingleQuestion(req, res) {
 
     return res.status(StatusCodes.OK).json({
       message: "Question retrieved successfully",
-      question: question[0],
+      question: flattenQuestion(question),
     });
   } catch (error) {
     console.log(error);
@@ -95,24 +115,32 @@ const postQuestion = async (req, res) => {
         message: "Title, Description and userId required",
       });
     }
-    // Validate tag length
     if (tag && tag.length > 20) {
       return res.status(StatusCodes.BAD_REQUEST).json({
         message: "Tag must be less than 20 characters",
       });
     }
-    // Sanitize inputs to prevent XSS
+
     const sanitizedTitle = xss(title);
     const sanitizedDescription = xss(description);
     const sanitizedTag = tag ? xss(tag) : null;
 
-    const [result] = await dbConnection.query(
-      "INSERT INTO questions(title, description, tag, userid)  VALUES (? , ? , ? , ?)",
-      [sanitizedTitle, sanitizedDescription, sanitizedTag, userId]
-    );
+    const { data, error } = await supabase
+      .from("questions")
+      .insert({
+        title: sanitizedTitle,
+        description: sanitizedDescription,
+        tag: sanitizedTag,
+        userid: userId,
+      })
+      .select("questionid")
+      .single();
+
+    if (error) throw error;
+
     res.status(StatusCodes.CREATED).json({
       message: "Question Posted Successfully!",
-      questionId: result.insertId,
+      questionId: data.questionid,
     });
   } catch (error) {
     res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
@@ -122,76 +150,63 @@ const postQuestion = async (req, res) => {
   }
 };
 
-// EDIT a question
 const editQuestion = async (req, res) => {
   try {
     const { questionid } = req.params;
     const { title, description, tag } = req.body;
     const userId = req.user?.userid;
 
-    // Validate question ID
     if (isNaN(questionid)) {
       return res.status(StatusCodes.BAD_REQUEST).json({
         message: "Invalid question ID",
       });
     }
 
-    // Check if question exists and belongs to the user
-    const [question] = await dbConnection.execute(
-      "SELECT userid FROM questions WHERE questionid = ?",
-      [questionid]
-    );
+    const { data: question, error: findError } = await supabase
+      .from("questions")
+      .select("userid")
+      .eq("questionid", questionid)
+      .maybeSingle();
 
-    if (question.length === 0) {
+    if (findError) throw findError;
+
+    if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Question not found.",
       });
     }
 
-    if (question[0].userid !== userId) {
+    if (Number(question.userid) !== Number(userId)) {
       return res.status(StatusCodes.FORBIDDEN).json({
         message: "You can only edit your own questions.",
       });
     }
 
-    // Build dynamic update fields
-    const fields = [];
-    const values = [];
-
-    if (title) {
-      fields.push("title = ?");
-      values.push(xss(title));
-    }
-
-    if (description) {
-      fields.push("description = ?");
-      values.push(xss(description));
-    }
-
+    const updates = {};
+    if (title) updates.title = xss(title);
+    if (description) updates.description = xss(description);
     if (tag) {
       if (tag.length > 20) {
         return res.status(StatusCodes.BAD_REQUEST).json({
           message: "Tag must be less than 20 characters",
         });
       }
-      fields.push("tag = ?");
-      values.push(xss(tag));
+      updates.tag = xss(tag);
     }
 
-    if (fields.length === 0) {
+    if (Object.keys(updates).length === 0) {
       return res.status(StatusCodes.BAD_REQUEST).json({
         message: "Nothing to update",
       });
     }
 
-    values.push(questionid, userId);
+    const { error: updateError } = await supabase
+      .from("questions")
+      .update(updates)
+      .eq("questionid", questionid)
+      .eq("userid", userId);
 
-    await dbConnection.execute(
-      `UPDATE questions 
-       SET ${fields.join(", ")} 
-       WHERE questionid = ? AND userid = ?`,
-      values
-    );
+    if (updateError) throw updateError;
 
     return res.status(StatusCodes.OK).json({
       message: "Question updated successfully.",
@@ -204,41 +219,44 @@ const editQuestion = async (req, res) => {
   }
 };
 
-// DELETE a question
 const deleteQuestion = async (req, res) => {
   try {
     const { questionid } = req.params;
     const userId = req.user?.userid;
 
-    // Validate question ID
     if (isNaN(questionid)) {
       return res.status(StatusCodes.BAD_REQUEST).json({
         message: "Invalid question ID",
       });
     }
 
-    // Check if question exists and belongs to the user
-    const [question] = await dbConnection.execute(
-      "SELECT userid FROM questions WHERE questionid = ?",
-      [questionid]
-    );
+    const { data: question, error: findError } = await supabase
+      .from("questions")
+      .select("userid")
+      .eq("questionid", questionid)
+      .maybeSingle();
 
-    if (question.length === 0) {
+    if (findError) throw findError;
+
+    if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Question not found.",
       });
     }
 
-    if (question[0].userid !== userId) {
+    if (Number(question.userid) !== Number(userId)) {
       return res.status(StatusCodes.FORBIDDEN).json({
         message: "You can only delete your own questions.",
       });
     }
 
-    await dbConnection.execute(
-      "DELETE FROM questions WHERE questionid = ? AND userid = ?",
-      [questionid, userId]
-    );
+    const { error: deleteError } = await supabase
+      .from("questions")
+      .delete()
+      .eq("questionid", questionid)
+      .eq("userid", userId);
+
+    if (deleteError) throw deleteError;
 
     return res.status(StatusCodes.OK).json({
       message: "Question deleted successfully.",

@@ -1,5 +1,5 @@
 import { StatusCodes } from "http-status-codes";
-import dbConnection from "../DB/dbconfig.js";
+import supabase from "../DB/dbconfig.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
@@ -8,7 +8,12 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
+import { fileURLToPath } from "url";
 dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const uploadsRoot = path.join(__dirname, "..", "uploads", "profile-pictures");
 
 async function register(req, res) {
   const { username, firstname, lastname, email, password } = req.body;
@@ -18,11 +23,15 @@ async function register(req, res) {
       .json({ message: "All fields are required" });
   }
   try {
-    const [userExists] = await dbConnection.query(
-      "SELECT userid FROM users WHERE email = ?",
-      [email]
-    );
-    if (userExists.length > 0) {
+    const { data: userExists, error: findError } = await supabase
+      .from("users")
+      .select("userid")
+      .eq("email", email)
+      .maybeSingle();
+
+    if (findError) throw findError;
+
+    if (userExists) {
       return res
         .status(StatusCodes.CONFLICT)
         .json({ message: "User with this email already exists" });
@@ -32,46 +41,49 @@ async function register(req, res) {
         .status(StatusCodes.BAD_REQUEST)
         .json({ message: "Password must be at least 8 characters long" });
     }
-    // Hash the password before storing
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
-    await dbConnection.query(
-      "INSERT INTO users (username, firstname, lastname, email, password) VALUES (?, ?, ?, ?, ?)",
-      [username, firstname, lastname, email, hashedPassword]
-    );
+    const { error: insertError } = await supabase.from("users").insert({
+      username,
+      firstname,
+      lastname,
+      email,
+      password: hashedPassword,
+    });
+    if (insertError) throw insertError;
+
     return res.status(201).json({ message: "User registered successfully" });
   } catch (err) {
     console.error("Error during registration:", err);
-    return res
-      .status(StatusCodes.INTERNAL_SERVER_ERROR)
-      .json({ message: "Internal server error" });
+    return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
+      message: err.message || "Internal server error",
+    });
   }
 }
 
 const login = async (req, res) => {
   const { email, password } = req.body;
 
-  //validating email and password
   if (!email || !password) {
     return res
       .status(StatusCodes.BAD_REQUEST)
       .json({ msg: "Please provide all required information." });
   }
   try {
-    const [users] = await dbConnection.query(
-      "select username, email, userid, password, firstname, lastname from users where email = ? ",
-      [email]
-    );
+    const { data: user, error } = await supabase
+      .from("users")
+      .select("username, email, userid, password, firstname, lastname")
+      .eq("email", email)
+      .maybeSingle();
 
-    //if no user found
-    if (users.length === 0) {
+    if (error) throw error;
+
+    if (!user) {
       return res
         .status(StatusCodes.UNAUTHORIZED)
         .json({ msg: "Invalid Credentials" });
     }
-    const user = users[0];
 
-    //compare password
     const isPasswordCorrect = await bcrypt.compare(password, user.password);
 
     if (!isPasswordCorrect) {
@@ -80,14 +92,12 @@ const login = async (req, res) => {
         .json({ msg: "Invalid Credentials" });
     }
 
-    // generate token
     const username = user.username;
     const userid = user.userid;
     const token = jwt.sign({ username, userid }, process.env.JWT_SECRET, {
       expiresIn: "1d",
     });
 
-    //success response
     return res.status(StatusCodes.OK).json({
       msg: "User login successful",
       token,
@@ -99,6 +109,7 @@ const login = async (req, res) => {
       .json({ msg: "Error fetching user data" });
   }
 };
+
 const checkUser = async (req, res) => {
   const username = req.user.username;
   const userid = req.user.userid;
@@ -108,15 +119,12 @@ const checkUser = async (req, res) => {
     .json({ message: "valid user", username, userid });
 };
 
-// Configure multer for file uploads
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const uploadPath = "uploads/profile-pictures/";
-    // Create directory if it doesn't exist
-    if (!fs.existsSync(uploadPath)) {
-      fs.mkdirSync(uploadPath, { recursive: true });
+    if (!fs.existsSync(uploadsRoot)) {
+      fs.mkdirSync(uploadsRoot, { recursive: true });
     }
-    cb(null, uploadPath);
+    cb(null, uploadsRoot);
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
@@ -132,24 +140,21 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage: storage,
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5MB limit
+    fileSize: 5 * 1024 * 1024,
   },
   fileFilter: (req, file, cb) => {
-    const allowedTypes = /jpeg|jpg|png|gif/;
-    const extname = allowedTypes.test(
-      path.extname(file.originalname).toLowerCase()
-    );
-    const mimetype = allowedTypes.test(file.mimetype);
+    const allowedExt = /\.(jpe?g|png|gif)$/i;
+    const allowedMime = /^image\/(jpeg|jpg|png|gif)$/i;
+    const extOk = allowedExt.test(path.extname(file.originalname));
+    const mimeOk = allowedMime.test(file.mimetype);
 
-    if (mimetype && extname) {
+    if (extOk && mimeOk) {
       return cb(null, true);
-    } else {
-      cb(new Error("Only image files are allowed"));
     }
+    cb(new Error("Only JPEG, PNG, or GIF images are allowed"));
   },
 });
 
-// Upload profile picture
 const uploadProfilePicture = async (req, res) => {
   try {
     if (!req.file) {
@@ -161,23 +166,26 @@ const uploadProfilePicture = async (req, res) => {
     const userid = req.user.userid;
     const profilePictureUrl = `/uploads/profile-pictures/${req.file.filename}`;
 
-    // Get current profile picture to delete old one
-    const [currentUser] = await dbConnection.query(
-      "SELECT profile_picture FROM users WHERE userid = ?",
-      [userid]
-    );
+    const { data: currentUser, error: findError } = await supabase
+      .from("users")
+      .select("profile_picture")
+      .eq("userid", userid)
+      .maybeSingle();
 
-    // Update database with new profile picture URL
-    await dbConnection.query(
-      "UPDATE users SET profile_picture = ? WHERE userid = ?",
-      [profilePictureUrl, userid]
-    );
+    if (findError) throw findError;
 
-    // Delete old profile picture file if it exists
-    if (currentUser[0]?.profile_picture) {
-      const oldFilePath = `uploads/profile-pictures/${path.basename(
-        currentUser[0].profile_picture
-      )}`;
+    const { error: updateError } = await supabase
+      .from("users")
+      .update({ profile_picture: profilePictureUrl })
+      .eq("userid", userid);
+
+    if (updateError) throw updateError;
+
+    if (currentUser?.profile_picture) {
+      const oldFilePath = path.join(
+        uploadsRoot,
+        path.basename(currentUser.profile_picture)
+      );
       if (fs.existsSync(oldFilePath)) {
         fs.unlinkSync(oldFilePath);
       }
@@ -190,8 +198,7 @@ const uploadProfilePicture = async (req, res) => {
   } catch (error) {
     console.error("Error uploading profile picture:", error);
     res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
-      message: "Error uploading profile picture",
-      error: error.message,
+      message: error.message || "Error uploading profile picture",
     });
   }
 };
@@ -200,19 +207,22 @@ const getProfilePicture = async (req, res) => {
   try {
     const userid = req.user.userid;
 
-    const [users] = await dbConnection.query(
-      "SELECT profile_picture FROM users WHERE userid = ?",
-      [userid]
-    );
+    const { data: user, error } = await supabase
+      .from("users")
+      .select("profile_picture")
+      .eq("userid", userid)
+      .maybeSingle();
 
-    if (users.length === 0) {
+    if (error) throw error;
+
+    if (!user) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "User not found",
       });
     }
 
     res.status(StatusCodes.OK).json({
-      profilePicture: users[0].profile_picture || null,
+      profilePicture: user.profile_picture || null,
     });
   } catch (error) {
     console.error("Error fetching profile picture:", error);
@@ -222,28 +232,30 @@ const getProfilePicture = async (req, res) => {
   }
 };
 
-// Remove profile picture
 const removeProfilePicture = async (req, res) => {
   try {
     const userid = req.user.userid;
 
-    // Get current profile picture
-    const [currentUser] = await dbConnection.query(
-      "SELECT profile_picture FROM users WHERE userid = ?",
-      [userid]
-    );
+    const { data: currentUser, error: findError } = await supabase
+      .from("users")
+      .select("profile_picture")
+      .eq("userid", userid)
+      .maybeSingle();
 
-    // Update database to remove profile picture
-    await dbConnection.query(
-      "UPDATE users SET profile_picture = NULL WHERE userid = ?",
-      [userid]
-    );
+    if (findError) throw findError;
 
-    // Delete profile picture file if it exists
-    if (currentUser[0]?.profile_picture) {
-      const filePath = `uploads/profile-pictures/${path.basename(
-        currentUser[0].profile_picture
-      )}`;
+    const { error: updateError } = await supabase
+      .from("users")
+      .update({ profile_picture: null })
+      .eq("userid", userid);
+
+    if (updateError) throw updateError;
+
+    if (currentUser?.profile_picture) {
+      const filePath = path.join(
+        uploadsRoot,
+        path.basename(currentUser.profile_picture)
+      );
       if (fs.existsSync(filePath)) {
         fs.unlinkSync(filePath);
       }
@@ -260,39 +272,44 @@ const removeProfilePicture = async (req, res) => {
     });
   }
 };
+
 const forgotPassword = async (req, res) => {
   const { email } = req.body;
 
   try {
-    //check if user exists
-    const [users] = await dbConnection.query(
-      "SELECT userid FROM users WHERE email = ?",
-      [email]
-    );
+    const { data: user, error: findError } = await supabase
+      .from("users")
+      .select("userid")
+      .eq("email", email)
+      .maybeSingle();
 
-    if (users.length === 0) {
+    if (findError) throw findError;
+
+    if (!user) {
       return res.status(StatusCodes.OK).json({
         message:
           "If an account exists with this email, a reset link has been sent!",
       });
     }
 
-    // Generate a unique token for password reset
     const resetToken = crypto.randomBytes(32).toString("hex");
     const hashedToken = crypto
       .createHash("sha256")
       .update(resetToken)
       .digest("hex");
 
-    const expires = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+    const expires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
-    // Save the token and expiry in the database for that user in the db
-    await dbConnection.query(
-      "UPDATE users SET reset_token=?, reset_token_expires=? WHERE email=?",
-      [hashedToken, expires, email]
-    );
+    const { error: updateError } = await supabase
+      .from("users")
+      .update({
+        reset_token: hashedToken,
+        reset_token_expires: expires,
+      })
+      .eq("email", email);
 
-    // Send email using Nodemailer
+    if (updateError) throw updateError;
+
     const transporter = nodemailer.createTransport({
       host: "mail.birhann.com",
       port: 465,
@@ -333,27 +350,47 @@ const resetPassword = async (req, res) => {
   const { token } = req.params;
   const { newPassword } = req.body;
   const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
-  const [users] = await dbConnection.query(
-    `SELECT userid FROM users
-     WHERE reset_token=? AND reset_token_expires > NOW()`,
-    [hashedToken]
-  );
 
-  if (users.length === 0) {
-    return res
-      .status(StatusCodes.BAD_REQUEST)
-      .json({ message: "Invalid or expired token" });
+  try {
+    const { data: user, error: findError } = await supabase
+      .from("users")
+      .select("userid, reset_token_expires")
+      .eq("reset_token", hashedToken)
+      .maybeSingle();
+
+    if (findError) throw findError;
+
+    const expired =
+      !user ||
+      !user.reset_token_expires ||
+      new Date(user.reset_token_expires) <= new Date();
+
+    if (expired) {
+      return res
+        .status(StatusCodes.BAD_REQUEST)
+        .json({ message: "Invalid or expired token" });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+
+    const { error: updateError } = await supabase
+      .from("users")
+      .update({
+        password: hashedPassword,
+        reset_token: null,
+        reset_token_expires: null,
+      })
+      .eq("userid", user.userid);
+
+    if (updateError) throw updateError;
+
+    res.json({ message: "Password reset successful" });
+  } catch (error) {
+    console.error(error);
+    res
+      .status(StatusCodes.INTERNAL_SERVER_ERROR)
+      .json({ message: "Something went wrong" });
   }
-
-  const hashedPassword = await bcrypt.hash(newPassword, 10);
-
-  await dbConnection.query(
-    `UPDATE users
-     SET password=?, reset_token=NULL, reset_token_expires=NULL
-     WHERE userid=?`,
-    [hashedPassword, users[0].userid]
-  );
-  res.json({ message: "Password reset successful" });
 };
 
 export {

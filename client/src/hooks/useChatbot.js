@@ -9,6 +9,11 @@ popAudio.volume = 0.2;
 const notificationAudio = new Audio(notificationSound);
 notificationAudio.volume = 0.2;
 
+const getApiErrorMessage = (err, fallback = "Something went wrong") => {
+  const data = err.response?.data;
+  return data?.message || data?.error || data?.msg || err.message || fallback;
+};
+
 export const useChatbot = () => {
   const [messages, setMessages] = useState([]);
   const [isBotTyping, setIsBotTyping] = useState(false);
@@ -28,9 +33,7 @@ export const useChatbot = () => {
         setMessages(data.history);
       } catch (err) {
         console.error("Could not load history", err.message);
-        const errorMessage =
-          err.response?.data?.message || err.message || "Something went wrong";
-        setHistoryLoadingError(errorMessage);
+        setHistoryLoadingError(getApiErrorMessage(err, "Could not load chat history"));
       } finally {
         setIsLoadingHistory(false);
       }
@@ -96,15 +99,11 @@ export const useChatbot = () => {
         )
       );
     } catch (err) {
-      // Don't set error state if the request was intentionally cancelled
-      if (axios.isCancel(err)) {
-        console.log("Request canceled:", err.message);
+      if (err.code === "ERR_CANCELED" || err.name === "CanceledError") {
         return;
       }
 
-      const errorMessage =
-        err.response?.data?.message || err.message || "Something went wrong";
-      setError(errorMessage);
+      setError(getApiErrorMessage(err));
     } finally {
       setIsBotTyping(false);
     }

@@ -145,7 +145,7 @@ const Home = () => {
 
   // ===================== UI =====================
   return (
-    <section>
+    <section className={classes.page}>
       <div className={classes["main-container"]}>
         {/* Header section with Ask Question button and Welcome message */}
         <div className={classes["welcome-section"]}>

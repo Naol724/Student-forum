@@ -1,49 +1,61 @@
 import { StatusCodes } from "http-status-codes";
-import dbConnection from "../DB/dbconfig.js";
-import OpenAI from "openai";
-import dotenv from "dotenv";
+import supabase from "../DB/dbconfig.js";
+import { runAiChatCompletion } from "../utils/groqClient.js";
 import xss from "xss";
 
 const getAnswers = async (req, res) => {
   const { question_id } = req.params;
 
-  // validate question_id
   const questionIdNum = parseInt(question_id, 10);
   if (isNaN(questionIdNum)) {
     return res.status(StatusCodes.BAD_REQUEST).json({
-      message: "Invalid question_id",
+      message: "Invalid question_idi",
     });
   }
 
   try {
-    // check if question exists
-    const [question] = await dbConnection.query(
-      "SELECT questionid FROM questions WHERE questionid = ?",
-      [questionIdNum]
-    );
+    const { data: question, error: qError } = await supabase
+      .from("questions")
+      .select("questionid")
+      .eq("questionid", questionIdNum)
+      .maybeSingle();
 
-    if (question.length === 0) {
+    if (qError) throw qError;
+
+    if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Question not found",
       });
     }
 
-    // get answers
-    const [answers] = await dbConnection.query(
-      `SELECT 
-        a.answerid AS answer_id,
-        a.answer AS content,
-        u.username AS user_name,
-        a.created_at,
-        a.userid,
-        u.profile_picture
-    FROM answers a
-    JOIN users u ON a.userid = u.userid
-    WHERE a.questionid = ?`,
-      [questionIdNum]
-    );
+    const { data: answers, error: aError } = await supabase
+      .from("answers")
+      .select(
+        `
+        answerid,
+        answer,
+        created_at,
+        userid,
+        users!inner (
+          username,
+          profile_picture
+        )
+      `
+      )
+      .eq("questionid", questionIdNum);
 
-    return res.status(StatusCodes.OK).json({ answers });
+    if (aError) throw aError;
+
+    const formatted = (answers || []).map((a) => ({
+      answer_id: a.answerid,
+      content: a.answer,
+      user_name: a.users?.username,
+      created_at: a.created_at,
+      userid: a.userid,
+      profile_picture: a.users?.profile_picture,
+    }));
+
+    return res.status(StatusCodes.OK).json({ answers: formatted });
   } catch (error) {
     console.error("Error getting answers:", error);
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
@@ -52,44 +64,37 @@ const getAnswers = async (req, res) => {
   }
 };
 
-//1. Prepare OpenAI Connection
-dotenv.config();
-const client = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  baseURL: "https://api.groq.com/openai/v1",
-});
-
-// Extracts question_id from the URL params
 const getAnswerSummary = async (req, res) => {
   const { question_id } = req.params;
 
   try {
-    // Fetch Question details and its Answers from question asked by question id
-    const [question] = await dbConnection.query(
-      "SELECT title, description FROM questions WHERE questionid = ?",
-      [question_id]
-    );
-    // Fetch answer from answers
-    const [answers] = await dbConnection.query(
-      "SELECT answer FROM answers WHERE questionid = ?",
-      [question_id]
-    );
-    //   insert error response if question not found
+    const { data: question, error: qError } = await supabase
+      .from("questions")
+      .select("title, description")
+      .eq("questionid", question_id)
+      .maybeSingle();
 
-    if (question.length === 0) {
+    if (qError) throw qError;
+
+    const { data: answers, error: aError } = await supabase
+      .from("answers")
+      .select("answer")
+      .eq("questionid", question_id);
+
+    if (aError) throw aError;
+
+    if (!question) {
       return res
         .status(StatusCodes.NOT_FOUND)
         .json({ message: "Question not found" });
     }
-    //   insert error response if there is no answer
-    if (answers.length === 0) {
+
+    if (!answers || answers.length === 0) {
       return res
         .status(StatusCodes.OK)
         .json({ summary: "No answers yet to summarize." });
     }
 
-    // 2. Prepare the payload for AI
-    // Prepare answers payload for AI summarization
     const allAnswersText = answers
       .map((a, i) => `Answer ${i + 1}: ${a.answer}`)
       .join("\n\n");
@@ -108,25 +113,21 @@ const getAnswerSummary = async (req, res) => {
       },
       {
         role: "user",
-        content: `Question Title: ${question[0].title}
-        Description: ${question[0].description}
+        content: `Question Title: ${question.title}
+        Description: ${question.description}
         
         Answers to summarize:
         ${allAnswersText}`,
       },
     ];
 
-    // 3. Request AI Summary
-    const completion = await client.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
-      // model:"openai/gpt-oss-20b",
+    const { completion } = await runAiChatCompletion({
       messages,
-      temperature: 0.3, // Lower temperature for more factual summaries
+      temperature: 0.3,
     });
 
     const summaryText = completion.choices[0].message.content;
 
-    //   4. Return the summary
     return res.status(StatusCodes.OK).json({
       summary: summaryText,
       answerCount: answers.length,
@@ -142,7 +143,6 @@ const getAnswerSummary = async (req, res) => {
 const postAnswer = async (req, res) => {
   const { question_id, answer } = req.body;
 
-  // validate input
   if (!question_id || !answer) {
     return res.status(StatusCodes.BAD_REQUEST).json({
       message: "question_id and answer are required",
@@ -157,26 +157,29 @@ const postAnswer = async (req, res) => {
   }
 
   try {
-    // check if question exists
-    const [question] = await dbConnection.query(
-      "SELECT questionid FROM questions WHERE questionid = ?",
-      [questionIdNum]
-    );
+    const { data: question, error: qError } = await supabase
+      .from("questions")
+      .select("questionid")
+      .eq("questionid", questionIdNum)
+      .maybeSingle();
 
-    if (question.length === 0) {
+    if (qError) throw qError;
+
+    if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Question not found",
       });
     }
 
-    // get logged-in user
     const userId = req.user.userid;
 
-    // insert answer
-    await dbConnection.query(
-      "INSERT INTO answers (questionid, userid, answer) VALUES (?, ?, ?)",
-      [questionIdNum, userId, answer]
-    );
+    const { error: insertError } = await supabase.from("answers").insert({
+      questionid: questionIdNum,
+      userid: userId,
+      answer,
+    });
+
+    if (insertError) throw insertError;
 
     return res.status(StatusCodes.CREATED).json({
       message: "Answer posted successfully",
@@ -189,13 +192,11 @@ const postAnswer = async (req, res) => {
   }
 };
 
-// Edit Answer
 const editAnswer = async (req, res) => {
   const { answer_id } = req.params;
   const { answer } = req.body;
   const userId = req.user?.userid;
 
-  // Validate answer_id
   const answerIdNum = parseInt(answer_id, 10);
   if (isNaN(answerIdNum)) {
     return res.status(StatusCodes.BAD_REQUEST).json({
@@ -203,7 +204,6 @@ const editAnswer = async (req, res) => {
     });
   }
 
-  // Validate answer content
   if (!answer) {
     return res.status(StatusCodes.BAD_REQUEST).json({
       message: "Answer content is required",
@@ -211,32 +211,35 @@ const editAnswer = async (req, res) => {
   }
 
   try {
-    // Check if answer exists and belongs to user
-    const [existingAnswer] = await dbConnection.query(
-      "SELECT userid FROM answers WHERE answerid = ?",
-      [answerIdNum]
-    );
+    const { data: existingAnswer, error: findError } = await supabase
+      .from("answers")
+      .select("userid")
+      .eq("answerid", answerIdNum)
+      .maybeSingle();
 
-    if (existingAnswer.length === 0) {
+    if (findError) throw findError;
+
+    if (!existingAnswer) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Answer not found",
       });
     }
 
-    if (existingAnswer[0].userid !== userId) {
+    if (Number(existingAnswer.userid) !== Number(userId)) {
       return res.status(StatusCodes.FORBIDDEN).json({
         message: "You can only edit your own answers",
       });
     }
 
-    // Sanitize answer
     const sanitizedAnswer = xss(answer);
 
-    // Update answer
-    await dbConnection.query(
-      "UPDATE answers SET answer = ? WHERE answerid = ? AND userid = ?",
-      [sanitizedAnswer, answerIdNum, userId]
-    );
+    const { error: updateError } = await supabase
+      .from("answers")
+      .update({ answer: sanitizedAnswer })
+      .eq("answerid", answerIdNum)
+      .eq("userid", userId);
+
+    if (updateError) throw updateError;
 
     return res.status(StatusCodes.OK).json({
       message: "Answer updated successfully",
@@ -249,12 +252,10 @@ const editAnswer = async (req, res) => {
   }
 };
 
-//Delete Answer
 const deleteAnswer = async (req, res) => {
   const { answer_id } = req.params;
   const userId = req.user?.userid;
 
-  // Validate answer_id
   const answerIdNum = parseInt(answer_id, 10);
   if (isNaN(answerIdNum)) {
     return res.status(StatusCodes.BAD_REQUEST).json({
@@ -263,29 +264,33 @@ const deleteAnswer = async (req, res) => {
   }
 
   try {
-    // Check if answer exists and belongs to user
-    const [existingAnswer] = await dbConnection.query(
-      "SELECT userid FROM answers WHERE answerid = ?",
-      [answerIdNum]
-    );
+    const { data: existingAnswer, error: findError } = await supabase
+      .from("answers")
+      .select("userid")
+      .eq("answerid", answerIdNum)
+      .maybeSingle();
 
-    if (existingAnswer.length === 0) {
+    if (findError) throw findError;
+
+    if (!existingAnswer) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Answer not found",
       });
     }
 
-    if (existingAnswer[0].userid !== userId) {
+    if (Number(existingAnswer.userid) !== Number(userId)) {
       return res.status(StatusCodes.FORBIDDEN).json({
         message: "You can only delete your own answers",
       });
     }
 
-    // Delete answer
-    await dbConnection.query(
-      "DELETE FROM answers WHERE answerid = ? AND userid = ?",
-      [answerIdNum, userId]
-    );
+    const { error: deleteError } = await supabase
+      .from("answers")
+      .delete()
+      .eq("answerid", answerIdNum)
+      .eq("userid", userId);
+
+    if (deleteError) throw deleteError;
 
     return res.status(StatusCodes.OK).json({
       message: "Answer deleted successfully",
@@ -297,10 +302,10 @@ const deleteAnswer = async (req, res) => {
     });
   }
 };
+
 const getSingleAnswer = async (req, res) => {
   const { answer_id } = req.params;
 
-  // Validate answer_id
   const answerIdNum = parseInt(answer_id, 10);
   if (isNaN(answerIdNum)) {
     return res.status(StatusCodes.BAD_REQUEST).json({
@@ -309,30 +314,40 @@ const getSingleAnswer = async (req, res) => {
   }
 
   try {
-    const [answer] = await dbConnection.query(
+    const { data: answer, error } = await supabase
+      .from("answers")
+      .select(
+        `
+        answerid,
+        answer,
+        questionid,
+        userid,
+        created_at,
+        users!inner (
+          username
+        )
       `
-      SELECT 
-        a.answerid,
-        a.answer,
-        a.questionid,
-        a.userid,
-        a.created_at,
-        u.username
-      FROM answers a
-      JOIN users u ON a.userid = u.userid
-      WHERE a.answerid = ?
-      `,
-      [answerIdNum]
-    );
+      )
+      .eq("answerid", answerIdNum)
+      .maybeSingle();
 
-    if (answer.length === 0) {
+    if (error) throw error;
+
+    if (!answer) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Answer not found",
       });
     }
 
     return res.status(StatusCodes.OK).json({
-      answer: answer[0],
+      answer: {
+        answerid: answer.answerid,
+        answer: answer.answer,
+        questionid: answer.questionid,
+        userid: answer.userid,
+        created_at: answer.created_at,
+        username: answer.users?.username,
+      },
     });
   } catch (error) {
     console.error("Error fetching single answer:", error);

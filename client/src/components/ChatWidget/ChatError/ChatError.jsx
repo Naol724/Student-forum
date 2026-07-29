@@ -1,18 +1,16 @@
 import { AlertCircle, RefreshCw } from "lucide-react";
 import styles from "./ChatError.module.css";
 
-const ChatError = ({ onRetry }) => {
+const ChatError = ({ onRetry, message }) => {
   return (
     <div className={styles.errorContainer}>
-      {/* Error Icon */}
       <div className={styles.iconWrapper}>
         <AlertCircle size={16} className={styles.icon} />
       </div>
 
       <div className={styles.contentWrapper}>
-        {/* Error Message */}
         <div className={styles.messageBubble}>
-          <p>I encountered an error processing your request.</p>
+          <p>{message || "I encountered an error processing your request."}</p>
         </div>
 
         {/* Retry Action */}

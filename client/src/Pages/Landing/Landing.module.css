@@ -1,20 +1,22 @@
 /* Full page container */
 .container {
   width: 100%;
-  min-height: 80vh;
+  min-height: calc(100dvh - 72px);
   display: grid;
   place-items: center;
-  background: url("../../assets/bg.jpeg") no-repeat center center fixed;
+  padding: clamp(1rem, 3vw, 2rem);
+  background: url("../../assets/bg.jpeg") no-repeat center center;
   background-size: cover;
 }
 
 /* Wrapper for slider + About */
 .containerContent {
+  width: 100%;
   max-width: 60rem;
   display: grid;
   place-items: center;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.5rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(0.5rem, 3vw, 1.5rem);
 }
 /* Slider container */
 .sliderContainer {
@@ -45,7 +47,7 @@
   }
 
   .sliderWrapper {
-    height: 100vh;
+    min-height: auto;
   }
 
   .formPane {

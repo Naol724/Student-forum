@@ -1,4 +1,9 @@
 /* ===================== Global Section ===================== */
+.page {
+  width: 100%;
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+}
+
 section {
   background: #fff;
   padding: 20px 10px;
@@ -6,8 +11,9 @@ section {
 
 .main-container {
   max-width: 1150px;
-  margin: 60px auto 0;
-  padding: 0 40px;
+  margin: 0 auto;
+  padding: clamp(1rem, 3vw, 2.5rem);
+  padding-bottom: clamp(2rem, 5vw, 3rem);
   background-color: #ebeef1;
   border-radius: 20px;
 }

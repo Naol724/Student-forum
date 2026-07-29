@@ -1,14 +1,14 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useContext } from "react";
 import { MessageCircle, X } from "lucide-react";
 import styles from "./ChatWidget.module.css";
-import ChatBot from "./ChatBot/chatBot";
+import ChatBot from "./ChatBot/ChatBot.jsx";
+import { AppState } from "../../App";
 
 function ChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const widgetRef = useRef(null);
-  const isAuthenticated = () => !!localStorage.getItem("token");
+  const { user } = useContext(AppState);
 
-  // >=> Close when clicking outside
   useEffect(() => {
     function handleClickOutside(event) {
       if (widgetRef.current && !widgetRef.current.contains(event.target)) {
@@ -21,27 +21,27 @@ function ChatWidget() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [isOpen]);
 
-  return (
-    <>
-      {isAuthenticated() && (
-        <div className={styles.triggerWrapper} ref={widgetRef}>
-          {/* The Chat Window */}
-          {isOpen && (
-            <div className={styles.windowContainer}>
-              <ChatBot onClose={() => setIsOpen(false)} />
-            </div>
-          )}
+  if (!user) {
+    return null;
+  }
 
-          {/* The Toggle Button */}
-          <button
-            className={styles.floatingButton}
-            onClick={() => setIsOpen(!isOpen)}
-          >
-            {isOpen ? <X size={28} /> : <MessageCircle size={28} />}
-          </button>
+  return (
+    <div className={styles.triggerWrapper} ref={widgetRef}>
+      {isOpen && (
+        <div className={styles.windowContainer}>
+          <ChatBot onClose={() => setIsOpen(false)} />
         </div>
       )}
-    </>
+
+      <button
+        type="button"
+        className={styles.floatingButton}
+        onClick={() => setIsOpen(!isOpen)}
+        aria-label={isOpen ? "Close chat" : "Open chat"}
+      >
+        {isOpen ? <X size={28} /> : <MessageCircle size={28} />}
+      </button>
+    </div>
   );
 }
 
