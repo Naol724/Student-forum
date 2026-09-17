@@ -10,7 +10,7 @@ import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
 import { OAuth2Client } from "google-auth-library";
-import { getGoogleClientId } from "../config/env.js";
+import { getGoogleClientId, getGoogleClientSecret } from "../config/env.js";
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,7 +18,13 @@ const __dirname = path.dirname(__filename);
 const uploadsRoot = path.join(__dirname, "..", "uploads", "profile-pictures");
 
 const googleClientId = getGoogleClientId();
-const googleClient = new OAuth2Client(googleClientId);
+const googleClientSecret = getGoogleClientSecret();
+// redirect_uri "postmessage" is required for @react-oauth/google auth-code popup flow
+const googleClient = new OAuth2Client(
+  googleClientId,
+  googleClientSecret || undefined,
+  "postmessage"
+);
 
 function makeUsernameFromEmail(email = "") {
   const base = String(email)
@@ -53,6 +59,15 @@ function issueToken(user) {
     { username: user.username, userid: user.userid },
     process.env.JWT_SECRET,
     { expiresIn: "1d" }
+  );
+}
+
+const RLS_FIX_MESSAGE =
+  'Supabase Row Level Security is blocking writes. Open SQL Editor and run: ALTER TABLE users DISABLE ROW LEVEL SECURITY; ALTER TABLE questions DISABLE ROW LEVEL SECURITY; ALTER TABLE answers DISABLE ROW LEVEL SECURITY; ALTER TABLE chat_history DISABLE ROW LEVEL SECURITY;  (same as server/DB/fix_rls.sql). Or add SUPABASE_SERVICE_ROLE_KEY to server/.env from Settings → API.';
+
+function isRlsError(error) {
+  return /row-level security|RLS/i.test(
+    String(error?.message || "") + String(error?.code || "")
   );
 }
 
@@ -96,6 +111,11 @@ async function register(req, res) {
     return res.status(201).json({ message: "User registered successfully" });
   } catch (err) {
     console.error("Error during registration:", err);
+    if (isRlsError(err)) {
+      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+        message: RLS_FIX_MESSAGE,
+      });
+    }
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
       message: err.message || "Internal server error",
     });
@@ -167,11 +187,11 @@ const checkUser = async (req, res) => {
 };
 
 const googleLogin = async (req, res) => {
-  const { credential, access_token } = req.body;
+  const { credential, access_token, code } = req.body;
 
-  if (!credential && !access_token) {
+  if (!credential && !access_token && !code) {
     return res.status(StatusCodes.BAD_REQUEST).json({
-      message: "Google credential or access_token is required",
+      message: "Google credential, access_token, or code is required",
     });
   }
 
@@ -190,7 +210,31 @@ const googleLogin = async (req, res) => {
     let picture = null;
     let emailVerified = true;
 
-    if (credential) {
+    if (code) {
+      if (!googleClientSecret) {
+        return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+          message:
+            "GOOGLE_CLIENT_SECRET is missing on the API server. Add it to server/.env (and Render), then restart.",
+        });
+      }
+      const { tokens } = await googleClient.getToken(code);
+      if (!tokens.id_token) {
+        return res
+          .status(StatusCodes.UNAUTHORIZED)
+          .json({ message: "Google did not return an ID token" });
+      }
+      const ticket = await googleClient.verifyIdToken({
+        idToken: tokens.id_token,
+        audience: googleClientId,
+      });
+      const payload = ticket.getPayload();
+      googleId = payload?.sub;
+      email = payload?.email?.toLowerCase();
+      firstname = (payload?.given_name || "Google").slice(0, 20);
+      lastname = (payload?.family_name || "User").slice(0, 20);
+      picture = payload?.picture || null;
+      emailVerified = payload?.email_verified !== false;
+    } else if (credential) {
       const ticket = await googleClient.verifyIdToken({
         idToken: credential,
         audience: googleClientId,
@@ -337,10 +381,21 @@ const googleLogin = async (req, res) => {
     });
   } catch (error) {
     console.error("Google login error:", error);
+    if (isRlsError(error)) {
+      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+        message: RLS_FIX_MESSAGE,
+      });
+    }
     if (/google_id/i.test(error.message || "")) {
       return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
         message:
           "Database is missing google_id. Run server/DB/google_auth.sql in Supabase SQL Editor, then try again.",
+      });
+    }
+    if (/invalid_grant|redirect_uri/i.test(error.message || "")) {
+      return res.status(StatusCodes.UNAUTHORIZED).json({
+        message:
+          "Google OAuth rejected the login code. In Google Cloud Console → Credentials → your Web client, add Authorized JavaScript origins: http://localhost:5173",
       });
     }
     return res.status(StatusCodes.UNAUTHORIZED).json({

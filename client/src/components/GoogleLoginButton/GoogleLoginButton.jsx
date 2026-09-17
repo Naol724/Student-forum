@@ -8,12 +8,10 @@ function GoogleLoginButton({ onError }) {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
 
-  const completeLogin = async (accessToken) => {
+  const completeLogin = async (payload) => {
     setLoading(true);
     try {
-      const { data } = await axios.post("/user/google", {
-        access_token: accessToken,
-      });
+      const { data } = await axios.post("/user/google", payload);
       localStorage.setItem("token", data.token);
       navigate("/");
       window.location.reload();
@@ -21,7 +19,9 @@ function GoogleLoginButton({ onError }) {
       const message =
         error?.response?.data?.message ||
         error?.response?.data?.msg ||
-        error.message ||
+        (error.message === "Network Error"
+          ? "Cannot reach the API. Keep the server running (npm run dev in server) and restart the client (npm run dev in client)."
+          : error.message) ||
         "Google login failed";
       onError?.(message);
     } finally {
@@ -30,15 +30,19 @@ function GoogleLoginButton({ onError }) {
   };
 
   const googleLogin = useGoogleLogin({
-    onSuccess: async (tokenResponse) => {
-      await completeLogin(tokenResponse.access_token);
+    flow: "auth-code",
+    ux_mode: "popup",
+    onSuccess: async (codeResponse) => {
+      if (!codeResponse?.code) {
+        onError?.("Google did not return an authorization code");
+        return;
+      }
+      await completeLogin({ code: codeResponse.code });
     },
     onError: () => {
       onError?.("Google Sign-In was cancelled or failed");
     },
     scope: "openid email profile",
-    // Popup account chooser — does not put your email on the page button
-    flow: "implicit",
   });
 
   return (

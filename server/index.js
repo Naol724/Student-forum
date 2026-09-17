@@ -40,7 +40,17 @@ app.use(
       if (/^https:\/\/.*\.vercel\.app$/i.test(origin)) {
         return callback(null, true);
       }
-      return callback(new Error(`CORS blocked for origin: ${origin}`));
+      // Local LAN / alternate host access during development
+      if (
+        /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(
+          origin
+        )
+      ) {
+        return callback(null, true);
+      }
+      // Never throw — throwing turns into axios "Network Error" with no body
+      console.warn(`CORS blocked for origin: ${origin}`);
+      return callback(null, false);
     },
     credentials: true,
   })
@@ -72,9 +82,6 @@ app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError || err.message?.includes("image")) {
     return res.status(400).json({ message: err.message });
   }
-  if (err.message?.startsWith("CORS blocked")) {
-    return res.status(403).json({ message: err.message });
-  }
   console.error(err);
   return res.status(500).json({ message: err.message || "Server error" });
 });
@@ -84,14 +91,43 @@ async function startServer() {
     await testConnection();
     console.log("Supabase connected...");
   } catch (error) {
-    console.log(
-      "Database connection failed:",
-      error.message || error.code || error
-    );
-    console.log(
-      "Make sure SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are set,",
-      "and run server/DB/supabase_schema.sql in the Supabase SQL Editor."
-    );
+    const detail = error.message || error.cause?.code || error.code || error;
+    console.log("Database connection failed:", detail);
+
+    const projectRef = (() => {
+      try {
+        return new URL(process.env.SUPABASE_URL || "").hostname.split(".")[0];
+      } catch {
+        return "";
+      }
+    })();
+    const sqlEditor = projectRef
+      ? `https://supabase.com/dashboard/project/${projectRef}/sql/new`
+      : "https://supabase.com/dashboard → SQL Editor";
+
+    if (/tables are missing|PGRST205|schema cache/i.test(String(detail))) {
+      console.log(`→ Open: ${sqlEditor}`);
+      console.log(
+        "→ Paste and Run the full contents of server/DB/supabase_schema.sql"
+      );
+      console.log("→ Then restart: npm run dev");
+    } else if (
+      /ENOTFOUND|fetch failed|does not resolve|Cannot reach SUPABASE/i.test(
+        String(detail)
+      )
+    ) {
+      console.log(
+        "→ If you just created the project, wait 1–2 minutes, then restart."
+      );
+      console.log(
+        "→ Confirm Settings → API Project URL matches SUPABASE_URL in server/.env"
+      );
+    } else {
+      console.log(
+        "Make sure SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are set,",
+        "and run server/DB/supabase_schema.sql in the Supabase SQL Editor."
+      );
+    }
     process.exit(1);
   }
 

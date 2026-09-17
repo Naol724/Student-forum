@@ -12,7 +12,10 @@ function pickEnv(...keys) {
 
 export function getSupabaseConfig() {
   const url = pickEnv("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL");
+  // Prefer service role on the Express server — it bypasses RLS (publishable/anon key cannot insert when RLS is on)
   const key = pickEnv(
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_SECRET_KEY",
     "SUPABASE_PUBLISHABLE_KEY",
     "SUPABASE_ANON_KEY",
     "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"

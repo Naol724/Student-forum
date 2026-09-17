@@ -7,7 +7,8 @@
     "node": "22.x"
   },
   "scripts": {
-    "start": "node index.js"
+    "start": "node --use-system-ca index.js",
+    "dev": "node --use-system-ca --watch index.js"
   },
   "keywords": [],
   "author": "",

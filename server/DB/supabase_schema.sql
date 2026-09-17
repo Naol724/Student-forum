@@ -6,8 +6,8 @@ CREATE TABLE IF NOT EXISTS users (
   username VARCHAR(20) NOT NULL,
   firstname VARCHAR(20) NOT NULL,
   lastname VARCHAR(20) NOT NULL,
-  email VARCHAR(40) NOT NULL UNIQUE,
-  password VARCHAR(250) NOT NULL,
+  email VARCHAR(255) NOT NULL UNIQUE,
+  password VARCHAR(250),
   reset_token VARCHAR(255),
   reset_token_expires TIMESTAMPTZ,
   profile_picture VARCHAR(250)

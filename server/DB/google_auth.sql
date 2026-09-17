@@ -1,7 +1,7 @@
 -- =============================================
 -- REQUIRED for Google login (run once in Supabase)
 -- Supabase Dashboard → SQL Editor → New query → Run
--- Project: ximubnwybhppldtdrsuj
+-- Project: Settings → API → Project URL ref
 -- =============================================
 
 ALTER TABLE users
