@@ -1,83 +1,89 @@
-import { createClient } from "@supabase/supabase-js";
-import ws from "ws";
-import { assertSupabaseConfig } from "../config/env.js";
+import dns from "dns";
+import mongoose from "mongoose";
+import { getMongoUri } from "../config/env.js";
 
-// Supabase Realtime needs WebSocket; Node 20 on Render does not provide it globally
-if (typeof globalThis.WebSocket === "undefined") {
-  globalThis.WebSocket = ws;
-}
-
-const { url, key } = assertSupabaseConfig();
-
-const supabase = createClient(url, key, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-  },
-});
-
-function isReachabilityError(error) {
-  const text = [
-    error?.message,
-    error?.details,
-    error?.hint,
-    error?.cause?.code,
-    error?.cause?.message,
-    error?.code,
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|fetch failed|network|UNABLE_TO_VERIFY_LEAF_SIGNATURE|certificate/i.test(
-    text
-  );
-}
-
-async function probeOnce() {
-  try {
-    return await supabase.from("users").select("userid").limit(1);
-  } catch (err) {
-    return { data: null, error: err };
+// Some Windows/ISP DNS servers break mongodb+srv (querySrv ECONNREFUSED).
+// Prefer public resolvers + IPv4 locally. On Render, keep platform DNS unless unset.
+try {
+  dns.setDefaultResultOrder("ipv4first");
+  if (!process.env.RENDER) {
+    dns.setServers(["8.8.8.8", "1.1.1.1", "8.8.4.4"]);
   }
+} catch {
+  // ignore if the runtime disallows changing resolvers
+}
+
+let dbReady = false;
+let lastDbError = "";
+
+export function getDbStatus() {
+  return {
+    configured: Boolean(getMongoUri()),
+    ready: dbReady && mongoose.connection.readyState === 1,
+    provider: "mongodb",
+    lastError: lastDbError || null,
+  };
+}
+
+export function assertDbReady() {
+  if (mongoose.connection.readyState === 1 && dbReady) return;
+  const err = new Error(
+    lastDbError ||
+      "MongoDB is not connected yet. Check MONGODB_URI and Atlas Network Access (0.0.0.0/0)."
+  );
+  err.code = "DB_UNAVAILABLE";
+  throw err;
+}
+
+async function connectWithUri(uri) {
+  await mongoose.connect(uri, {
+    serverSelectionTimeoutMS: 15000,
+    family: 4,
+  });
+  await mongoose.connection.db.admin().command({ ping: 1 });
 }
 
 export async function testConnection() {
-  const maxAttempts = 4;
-  let lastError;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const { error } = await probeOnce();
-
-    if (!error) return true;
-
-    if (/schema cache|does not exist|PGRST205/i.test(error.message + error.code)) {
-      throw new Error(
-        "Supabase tables are missing. Open Supabase → SQL Editor, run server/DB/supabase_schema.sql, then restart the server."
-      );
-    }
-
-    lastError = error;
-
-    if (isReachabilityError(error) && attempt < maxAttempts) {
-      const waitMs = attempt * 1000;
-      console.log(
-        `Supabase not reachable yet (attempt ${attempt}/${maxAttempts}), retrying in ${waitMs}ms...`
-      );
-      await new Promise((r) => setTimeout(r, waitMs));
-      continue;
-    }
-
-    if (isReachabilityError(error)) {
-      const cause = error?.cause?.code || error?.cause?.message || "";
-      throw new Error(
-        `Cannot reach SUPABASE_URL (${url})${cause ? ` [${cause}]` : ""}. ` +
-          "If the project is new, wait 1–2 minutes. Otherwise check the URL/key in server/.env."
-      );
-    }
-
-    throw error;
+  const uri = getMongoUri();
+  if (!uri) {
+    lastDbError =
+      "Missing MONGODB_URI. Set it in server/.env and on Render (Environment).";
+    dbReady = false;
+    throw new Error(lastDbError);
   }
 
-  throw lastError;
+  if (uri.includes("<db_password>") || uri.includes("<PASSWORD>")) {
+    lastDbError =
+      "MONGODB_URI still contains <db_password>. Replace it with your real Atlas password (URL-encode special characters).";
+    dbReady = false;
+    throw new Error(lastDbError);
+  }
+
+  try {
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.db.admin().command({ ping: 1 });
+      dbReady = true;
+      lastDbError = "";
+      return true;
+    }
+
+    // Drop a half-open connection before retrying
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect().catch(() => {});
+    }
+
+    await connectWithUri(uri);
+    dbReady = true;
+    lastDbError = "";
+    return true;
+  } catch (error) {
+    dbReady = false;
+    lastDbError = error.message || String(error);
+    throw new Error(
+      `Cannot connect to MongoDB Atlas: ${lastDbError}. ` +
+        "Check MONGODB_URI, Atlas Network Access (allow 0.0.0.0/0), and database user password."
+    );
+  }
 }
 
-export default supabase;
+export default mongoose;

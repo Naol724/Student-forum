@@ -1,9 +1,11 @@
+const DEFAULT_PROD_BASE = "https://evangadi-forum-77ig.onrender.com";
+
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ||
   (import.meta.env.DEV
     ? ""
     : import.meta.env.VITE_API_URL?.replace(/\/api\/?$/, "") ||
-      "http://localhost:5500");
+      DEFAULT_PROD_BASE);
 
 function getMediaUrl(path) {
   if (!path) return "";

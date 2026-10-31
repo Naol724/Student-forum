@@ -1,9 +1,8 @@
-import supabase from "../DB/dbconfig.js";
 import { StatusCodes } from "http-status-codes";
 import xss from "xss";
+import { Question, User, Answer } from "../DB/models.js";
 
-function flattenQuestion(row) {
-  const user = row.users || {};
+function flattenQuestion(row, user = {}) {
   return {
     questionid: row.questionid,
     title: row.title,
@@ -18,39 +17,34 @@ function flattenQuestion(row) {
   };
 }
 
+async function usersByIds(userids) {
+  const users = await User.find({ userid: { $in: userids } }).select(
+    "userid username firstname lastname profile_picture"
+  );
+  const map = new Map();
+  for (const u of users) map.set(u.userid, u);
+  return map;
+}
+
 async function getAllQuestions(req, res) {
   try {
-    const { data: questions, error } = await supabase
-      .from("questions")
-      .select(
-        `
-        questionid,
-        title,
-        description,
-        tag,
-        userid,
-        created_at,
-        users!inner (
-          username,
-          firstname,
-          lastname,
-          profile_picture
-        )
-      `
-      )
-      .order("questionid", { ascending: false });
+    const questions = await Question.find()
+      .sort({ questionid: -1 })
+      .lean();
 
-    if (error) throw error;
-
-    if (!questions || questions.length === 0) {
+    if (!questions.length) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "No questions found.",
       });
     }
 
+    const userMap = await usersByIds(questions.map((q) => q.userid));
+
     return res.status(StatusCodes.OK).json({
       message: "Questions retrieved successfully",
-      questions: questions.map(flattenQuestion),
+      questions: questions.map((q) =>
+        flattenQuestion(q, userMap.get(q.userid) || {})
+      ),
     });
   } catch (error) {
     console.error("Database error:", error);
@@ -64,27 +58,9 @@ async function getAllQuestions(req, res) {
 async function getSingleQuestion(req, res) {
   const { questionid } = req.params;
   try {
-    const { data: question, error } = await supabase
-      .from("questions")
-      .select(
-        `
-        questionid,
-        title,
-        description,
-        tag,
-        userid,
-        created_at,
-        users!inner (
-          username,
-          firstname,
-          lastname
-        )
-      `
-      )
-      .eq("questionid", questionid)
-      .maybeSingle();
-
-    if (error) throw error;
+    const question = await Question.findOne({
+      questionid: Number(questionid),
+    }).lean();
 
     if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -92,9 +68,13 @@ async function getSingleQuestion(req, res) {
       });
     }
 
+    const user = await User.findOne({ userid: question.userid })
+      .select("username firstname lastname profile_picture")
+      .lean();
+
     return res.status(StatusCodes.OK).json({
       message: "Question retrieved successfully",
-      question: flattenQuestion(question),
+      question: flattenQuestion(question, user || {}),
     });
   } catch (error) {
     console.log(error);
@@ -121,26 +101,16 @@ const postQuestion = async (req, res) => {
       });
     }
 
-    const sanitizedTitle = xss(title);
-    const sanitizedDescription = xss(description);
-    const sanitizedTag = tag ? xss(tag) : null;
-
-    const { data, error } = await supabase
-      .from("questions")
-      .insert({
-        title: sanitizedTitle,
-        description: sanitizedDescription,
-        tag: sanitizedTag,
-        userid: userId,
-      })
-      .select("questionid")
-      .single();
-
-    if (error) throw error;
+    const created = await Question.create({
+      title: xss(title),
+      description: xss(description),
+      tag: tag ? xss(tag) : null,
+      userid: Number(userId),
+    });
 
     res.status(StatusCodes.CREATED).json({
       message: "Question Posted Successfully!",
-      questionId: data.questionid,
+      questionId: created.questionid,
     });
   } catch (error) {
     res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
@@ -162,13 +132,9 @@ const editQuestion = async (req, res) => {
       });
     }
 
-    const { data: question, error: findError } = await supabase
-      .from("questions")
-      .select("userid")
-      .eq("questionid", questionid)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    const question = await Question.findOne({
+      questionid: Number(questionid),
+    }).select("userid");
 
     if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -200,13 +166,10 @@ const editQuestion = async (req, res) => {
       });
     }
 
-    const { error: updateError } = await supabase
-      .from("questions")
-      .update(updates)
-      .eq("questionid", questionid)
-      .eq("userid", userId);
-
-    if (updateError) throw updateError;
+    await Question.updateOne(
+      { questionid: Number(questionid), userid: Number(userId) },
+      updates
+    );
 
     return res.status(StatusCodes.OK).json({
       message: "Question updated successfully.",
@@ -230,13 +193,9 @@ const deleteQuestion = async (req, res) => {
       });
     }
 
-    const { data: question, error: findError } = await supabase
-      .from("questions")
-      .select("userid")
-      .eq("questionid", questionid)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    const question = await Question.findOne({
+      questionid: Number(questionid),
+    }).select("userid");
 
     if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -250,13 +209,11 @@ const deleteQuestion = async (req, res) => {
       });
     }
 
-    const { error: deleteError } = await supabase
-      .from("questions")
-      .delete()
-      .eq("questionid", questionid)
-      .eq("userid", userId);
-
-    if (deleteError) throw deleteError;
+    await Answer.deleteMany({ questionid: Number(questionid) });
+    await Question.deleteOne({
+      questionid: Number(questionid),
+      userid: Number(userId),
+    });
 
     return res.status(StatusCodes.OK).json({
       message: "Question deleted successfully.",

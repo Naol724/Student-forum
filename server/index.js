@@ -9,7 +9,7 @@ import answerRoutes from "./routes/answerRoute.js";
 import userRoutes from "./routes/userRoutes.js";
 import questionRoutes from "./routes/questionRoute.js";
 import chatRoutes from "./routes/chatRoutes.js";
-import { testConnection } from "./DB/dbconfig.js";
+import { testConnection, getDbStatus } from "./DB/dbconfig.js";
 import authMiddleware from "./middleware/authMiddleware.js";
 import { getGoogleClientId } from "./config/env.js";
 
@@ -32,15 +32,12 @@ const allowedOrigins = [
 app.use(
   cors({
     origin(origin, callback) {
-      // Allow non-browser tools (no Origin) and known frontends
       if (!origin || allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
-      // Allow Vercel preview deployments for this project
       if (/^https:\/\/.*\.vercel\.app$/i.test(origin)) {
         return callback(null, true);
       }
-      // Local LAN / alternate host access during development
       if (
         /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(
           origin
@@ -48,7 +45,6 @@ app.use(
       ) {
         return callback(null, true);
       }
-      // Never throw — throwing turns into axios "Network Error" with no body
       console.warn(`CORS blocked for origin: ${origin}`);
       return callback(null, false);
     },
@@ -62,15 +58,28 @@ app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 const PORT = process.env.PORT || 5500;
 
 app.get("/", (req, res) => {
+  const db = getDbStatus();
   res.json({
     message: "Evangadi Forum API is running",
     frontend: clientUrl,
-    health: "/test",
+    health: "/health",
+    database: db.ready ? "connected" : "unavailable",
+    provider: "mongodb",
   });
 });
 
 app.get("/test", (req, res) => {
   res.send("API is running");
+});
+
+app.get("/health", (req, res) => {
+  const db = getDbStatus();
+  res.status(db.ready ? 200 : 503).json({
+    ok: db.ready,
+    database: db,
+    google: Boolean(getGoogleClientId()),
+    clientUrl,
+  });
 });
 
 app.use("/api/question", authMiddleware, questionRoutes);
@@ -86,51 +95,41 @@ app.use((err, req, res, next) => {
   return res.status(500).json({ message: err.message || "Server error" });
 });
 
-async function startServer() {
+function logDbFailure(error) {
+  console.log("Database connection failed:", error.message || error);
+  console.log(
+    "→ Set MONGODB_URI in server/.env and on Render → Environment (replace <db_password> with your Atlas password)."
+  );
+  console.log(
+    "→ Atlas → Network Access → allow 0.0.0.0/0 (or Render outbound IPs)."
+  );
+}
+
+async function connectDatabaseWithRetry() {
   try {
     await testConnection();
-    console.log("Supabase connected...");
+    console.log("MongoDB Atlas connected...");
+    return;
   } catch (error) {
-    const detail = error.message || error.cause?.code || error.code || error;
-    console.log("Database connection failed:", detail);
-
-    const projectRef = (() => {
-      try {
-        return new URL(process.env.SUPABASE_URL || "").hostname.split(".")[0];
-      } catch {
-        return "";
-      }
-    })();
-    const sqlEditor = projectRef
-      ? `https://supabase.com/dashboard/project/${projectRef}/sql/new`
-      : "https://supabase.com/dashboard → SQL Editor";
-
-    if (/tables are missing|PGRST205|schema cache/i.test(String(detail))) {
-      console.log(`→ Open: ${sqlEditor}`);
-      console.log(
-        "→ Paste and Run the full contents of server/DB/supabase_schema.sql"
-      );
-      console.log("→ Then restart: npm run dev");
-    } else if (
-      /ENOTFOUND|fetch failed|does not resolve|Cannot reach SUPABASE/i.test(
-        String(detail)
-      )
-    ) {
-      console.log(
-        "→ If you just created the project, wait 1–2 minutes, then restart."
-      );
-      console.log(
-        "→ Confirm Settings → API Project URL matches SUPABASE_URL in server/.env"
-      );
-    } else {
-      console.log(
-        "Make sure SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are set,",
-        "and run server/DB/supabase_schema.sql in the Supabase SQL Editor."
-      );
-    }
-    process.exit(1);
+    logDbFailure(error);
   }
 
+  const retryMs = 30_000;
+  setInterval(async () => {
+    if (getDbStatus().ready) return;
+    try {
+      await testConnection();
+      console.log("MongoDB Atlas connected (retry)...");
+    } catch (error) {
+      console.log(
+        "Database still unavailable:",
+        error.message || error.code || error
+      );
+    }
+  }, retryMs).unref?.();
+}
+
+async function startServer() {
   const server = app.listen(PORT, "0.0.0.0");
 
   server.on("listening", () => {
@@ -141,6 +140,7 @@ async function startServer() {
         ? "Google login: configured"
         : "Google login: MISSING GOOGLE_CLIENT_ID (set it on Render Environment)"
     );
+    connectDatabaseWithRetry();
   });
 
   server.on("error", (err) => {

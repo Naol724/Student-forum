@@ -1,7 +1,7 @@
 import { StatusCodes } from "http-status-codes";
-import supabase from "../DB/dbconfig.js";
 import { runAiChatCompletion } from "../utils/groqClient.js";
 import xss from "xss";
+import { Answer, Question, User } from "../DB/models.js";
 
 const getAnswers = async (req, res) => {
   const { question_id } = req.params;
@@ -14,13 +14,9 @@ const getAnswers = async (req, res) => {
   }
 
   try {
-    const { data: question, error: qError } = await supabase
-      .from("questions")
-      .select("questionid")
-      .eq("questionid", questionIdNum)
-      .maybeSingle();
-
-    if (qError) throw qError;
+    const question = await Question.findOne({
+      questionid: questionIdNum,
+    }).select("questionid");
 
     if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -28,31 +24,19 @@ const getAnswers = async (req, res) => {
       });
     }
 
-    const { data: answers, error: aError } = await supabase
-      .from("answers")
-      .select(
-        `
-        answerid,
-        answer,
-        created_at,
-        userid,
-        users!inner (
-          username,
-          profile_picture
-        )
-      `
-      )
-      .eq("questionid", questionIdNum);
+    const answers = await Answer.find({ questionid: questionIdNum }).lean();
+    const users = await User.find({
+      userid: { $in: answers.map((a) => a.userid) },
+    }).select("userid username profile_picture");
+    const userMap = new Map(users.map((u) => [u.userid, u]));
 
-    if (aError) throw aError;
-
-    const formatted = (answers || []).map((a) => ({
+    const formatted = answers.map((a) => ({
       answer_id: a.answerid,
       content: a.answer,
-      user_name: a.users?.username,
+      user_name: userMap.get(a.userid)?.username,
       created_at: a.created_at,
       userid: a.userid,
-      profile_picture: a.users?.profile_picture,
+      profile_picture: userMap.get(a.userid)?.profile_picture,
     }));
 
     return res.status(StatusCodes.OK).json({ answers: formatted });
@@ -68,20 +52,13 @@ const getAnswerSummary = async (req, res) => {
   const { question_id } = req.params;
 
   try {
-    const { data: question, error: qError } = await supabase
-      .from("questions")
-      .select("title, description")
-      .eq("questionid", question_id)
-      .maybeSingle();
+    const question = await Question.findOne({
+      questionid: Number(question_id),
+    }).select("title description");
 
-    if (qError) throw qError;
-
-    const { data: answers, error: aError } = await supabase
-      .from("answers")
-      .select("answer")
-      .eq("questionid", question_id);
-
-    if (aError) throw aError;
+    const answers = await Answer.find({
+      questionid: Number(question_id),
+    }).select("answer");
 
     if (!question) {
       return res
@@ -89,7 +66,7 @@ const getAnswerSummary = async (req, res) => {
         .json({ message: "Question not found" });
     }
 
-    if (!answers || answers.length === 0) {
+    if (!answers.length) {
       return res
         .status(StatusCodes.OK)
         .json({ summary: "No answers yet to summarize." });
@@ -157,13 +134,9 @@ const postAnswer = async (req, res) => {
   }
 
   try {
-    const { data: question, error: qError } = await supabase
-      .from("questions")
-      .select("questionid")
-      .eq("questionid", questionIdNum)
-      .maybeSingle();
-
-    if (qError) throw qError;
+    const question = await Question.findOne({
+      questionid: questionIdNum,
+    }).select("questionid");
 
     if (!question) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -171,15 +144,11 @@ const postAnswer = async (req, res) => {
       });
     }
 
-    const userId = req.user.userid;
-
-    const { error: insertError } = await supabase.from("answers").insert({
+    await Answer.create({
       questionid: questionIdNum,
-      userid: userId,
+      userid: Number(req.user.userid),
       answer,
     });
-
-    if (insertError) throw insertError;
 
     return res.status(StatusCodes.CREATED).json({
       message: "Answer posted successfully",
@@ -211,13 +180,9 @@ const editAnswer = async (req, res) => {
   }
 
   try {
-    const { data: existingAnswer, error: findError } = await supabase
-      .from("answers")
-      .select("userid")
-      .eq("answerid", answerIdNum)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    const existingAnswer = await Answer.findOne({
+      answerid: answerIdNum,
+    }).select("userid");
 
     if (!existingAnswer) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -231,15 +196,10 @@ const editAnswer = async (req, res) => {
       });
     }
 
-    const sanitizedAnswer = xss(answer);
-
-    const { error: updateError } = await supabase
-      .from("answers")
-      .update({ answer: sanitizedAnswer })
-      .eq("answerid", answerIdNum)
-      .eq("userid", userId);
-
-    if (updateError) throw updateError;
+    await Answer.updateOne(
+      { answerid: answerIdNum, userid: Number(userId) },
+      { answer: xss(answer) }
+    );
 
     return res.status(StatusCodes.OK).json({
       message: "Answer updated successfully",
@@ -264,13 +224,9 @@ const deleteAnswer = async (req, res) => {
   }
 
   try {
-    const { data: existingAnswer, error: findError } = await supabase
-      .from("answers")
-      .select("userid")
-      .eq("answerid", answerIdNum)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    const existingAnswer = await Answer.findOne({
+      answerid: answerIdNum,
+    }).select("userid");
 
     if (!existingAnswer) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -284,13 +240,10 @@ const deleteAnswer = async (req, res) => {
       });
     }
 
-    const { error: deleteError } = await supabase
-      .from("answers")
-      .delete()
-      .eq("answerid", answerIdNum)
-      .eq("userid", userId);
-
-    if (deleteError) throw deleteError;
+    await Answer.deleteOne({
+      answerid: answerIdNum,
+      userid: Number(userId),
+    });
 
     return res.status(StatusCodes.OK).json({
       message: "Answer deleted successfully",
@@ -314,30 +267,17 @@ const getSingleAnswer = async (req, res) => {
   }
 
   try {
-    const { data: answer, error } = await supabase
-      .from("answers")
-      .select(
-        `
-        answerid,
-        answer,
-        questionid,
-        userid,
-        created_at,
-        users!inner (
-          username
-        )
-      `
-      )
-      .eq("answerid", answerIdNum)
-      .maybeSingle();
-
-    if (error) throw error;
+    const answer = await Answer.findOne({ answerid: answerIdNum }).lean();
 
     if (!answer) {
       return res.status(StatusCodes.NOT_FOUND).json({
         message: "Answer not found",
       });
     }
+
+    const user = await User.findOne({ userid: answer.userid })
+      .select("username")
+      .lean();
 
     return res.status(StatusCodes.OK).json({
       answer: {
@@ -346,7 +286,7 @@ const getSingleAnswer = async (req, res) => {
         questionid: answer.questionid,
         userid: answer.userid,
         created_at: answer.created_at,
-        username: answer.users?.username,
+        username: user?.username,
       },
     });
   } catch (error) {

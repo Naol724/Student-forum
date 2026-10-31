@@ -1,13 +1,15 @@
 import axios from "axios";
 
-// In Vite dev, use same-origin /api (proxied to Express) to avoid CORS "Network Error".
+const DEFAULT_PROD_API = "https://evangadi-forum-77ig.onrender.com/api";
+
+// Dev: Vite proxy (/api). Prod: Vercel env VITE_API_URL, else known Render URL.
 const API_URL =
   import.meta.env.VITE_API_URL?.replace(/\/$/, "") ||
-  (import.meta.env.DEV ? "/api" : "http://localhost:5500/api");
+  (import.meta.env.DEV ? "/api" : DEFAULT_PROD_API);
 
 const axiosBase = axios.create({
   baseURL: API_URL,
-  timeout: 30000,
+  timeout: 45000,
 });
 
 export default axiosBase;

@@ -1,5 +1,4 @@
 import { StatusCodes } from "http-status-codes";
-import supabase from "../DB/dbconfig.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
@@ -11,6 +10,9 @@ import nodemailer from "nodemailer";
 import { fileURLToPath } from "url";
 import { OAuth2Client } from "google-auth-library";
 import { getGoogleClientId, getGoogleClientSecret } from "../config/env.js";
+import { assertDbReady } from "../DB/dbconfig.js";
+import { User } from "../DB/models.js";
+
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -19,7 +21,6 @@ const uploadsRoot = path.join(__dirname, "..", "uploads", "profile-pictures");
 
 const googleClientId = getGoogleClientId();
 const googleClientSecret = getGoogleClientSecret();
-// redirect_uri "postmessage" is required for @react-oauth/google auth-code popup flow
 const googleClient = new OAuth2Client(
   googleClientId,
   googleClientSecret || undefined,
@@ -39,13 +40,8 @@ async function ensureUniqueUsername(baseUsername) {
   let attempt = 0;
 
   while (attempt < 20) {
-    const { data, error } = await supabase
-      .from("users")
-      .select("userid")
-      .eq("username", candidate)
-      .maybeSingle();
-    if (error) throw error;
-    if (!data) return candidate;
+    const exists = await User.findOne({ username: candidate }).select("userid");
+    if (!exists) return candidate;
     attempt += 1;
     const suffix = String(attempt);
     candidate = `${baseUsername.slice(0, Math.max(1, 20 - suffix.length))}${suffix}`;
@@ -62,15 +58,6 @@ function issueToken(user) {
   );
 }
 
-const RLS_FIX_MESSAGE =
-  'Supabase Row Level Security is blocking writes. Open SQL Editor and run: ALTER TABLE users DISABLE ROW LEVEL SECURITY; ALTER TABLE questions DISABLE ROW LEVEL SECURITY; ALTER TABLE answers DISABLE ROW LEVEL SECURITY; ALTER TABLE chat_history DISABLE ROW LEVEL SECURITY;  (same as server/DB/fix_rls.sql). Or add SUPABASE_SERVICE_ROLE_KEY to server/.env from Settings → API.';
-
-function isRlsError(error) {
-  return /row-level security|RLS/i.test(
-    String(error?.message || "") + String(error?.code || "")
-  );
-}
-
 async function register(req, res) {
   const { username, firstname, lastname, email, password } = req.body;
   if (!username || !firstname || !lastname || !email || !password) {
@@ -79,13 +66,10 @@ async function register(req, res) {
       .json({ message: "All fields are required" });
   }
   try {
-    const { data: userExists, error: findError } = await supabase
-      .from("users")
-      .select("userid")
-      .eq("email", email)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    assertDbReady();
+    const userExists = await User.findOne({
+      email: String(email).toLowerCase(),
+    }).select("userid");
 
     if (userExists) {
       return res
@@ -99,22 +83,21 @@ async function register(req, res) {
     }
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
-    const { error: insertError } = await supabase.from("users").insert({
+    await User.create({
       username,
       firstname,
       lastname,
-      email,
+      email: String(email).toLowerCase(),
       password: hashedPassword,
     });
-    if (insertError) throw insertError;
 
     return res.status(201).json({ message: "User registered successfully" });
   } catch (err) {
     console.error("Error during registration:", err);
-    if (isRlsError(err)) {
-      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-        message: RLS_FIX_MESSAGE,
-      });
+    if (err?.code === 11000) {
+      return res
+        .status(StatusCodes.CONFLICT)
+        .json({ message: "User with this email or username already exists" });
     }
     return res.status(StatusCodes.INTERNAL_SERVER_ERROR).json({
       message: err.message || "Internal server error",
@@ -131,13 +114,11 @@ const login = async (req, res) => {
       .json({ msg: "Please provide all required information." });
   }
   try {
-    const { data: user, error } = await supabase
-      .from("users")
-      .select("username, email, userid, password, firstname, lastname")
-      .eq("email", email)
-      .maybeSingle();
+    assertDbReady();
 
-    if (error) throw error;
+    const user = await User.findOne({
+      email: String(email).toLowerCase(),
+    }).select("username email userid password firstname lastname");
 
     if (!user) {
       return res
@@ -159,11 +140,11 @@ const login = async (req, res) => {
         .json({ msg: "Invalid Credentials" });
     }
 
-    const username = user.username;
-    const userid = user.userid;
-    const token = jwt.sign({ username, userid }, process.env.JWT_SECRET, {
-      expiresIn: "1d",
-    });
+    const token = jwt.sign(
+      { username: user.username, userid: user.userid },
+      process.env.JWT_SECRET,
+      { expiresIn: "1d" }
+    );
 
     return res.status(StatusCodes.OK).json({
       msg: "User login successful",
@@ -171,9 +152,19 @@ const login = async (req, res) => {
     });
   } catch (error) {
     console.log("Login error:", error.message);
+    if (
+      error.code === "DB_UNAVAILABLE" ||
+      /Mongo|ECONNREFUSED|ENOTFOUND|authentication failed|MONGODB|not connected|buffering timed out/i.test(
+        error.message || ""
+      )
+    ) {
+      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+        msg: "Database is unavailable. Wait for MongoDB Atlas connected... in the server terminal, or check MONGODB_URI / Atlas Network Access (0.0.0.0/0).",
+      });
+    }
     return res
       .status(StatusCodes.INTERNAL_SERVER_ERROR)
-      .json({ msg: "Error fetching user data" });
+      .json({ msg: error.message || "Error fetching user data" });
   }
 };
 
@@ -203,6 +194,8 @@ const googleLogin = async (req, res) => {
   }
 
   try {
+    assertDbReady();
+
     let googleId;
     let email;
     let firstname;
@@ -277,93 +270,35 @@ const googleLogin = async (req, res) => {
         .json({ message: "Google email is not verified" });
     }
 
-    const schemaHint =
-      "Run this SQL once in Supabase → SQL Editor: ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255); ALTER TABLE users ALTER COLUMN password DROP NOT NULL; ALTER TABLE users ALTER COLUMN email TYPE VARCHAR(255);";
-
-    let { data: user, error: byGoogleError } = await supabase
-      .from("users")
-      .select("userid, username, email, google_id, profile_picture")
-      .eq("google_id", googleId)
-      .maybeSingle();
-
-    if (byGoogleError) {
-      if (/google_id|schema cache|PGRST204/i.test(byGoogleError.message || "")) {
-        return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-          message: `Database is missing Google login columns. ${schemaHint}`,
-        });
-      }
-      throw byGoogleError;
-    }
+    let user = await User.findOne({ google_id: googleId }).select(
+      "userid username email google_id profile_picture"
+    );
 
     if (!user) {
-      const { data: byEmail, error: byEmailError } = await supabase
-        .from("users")
-        .select("userid, username, email, google_id, profile_picture")
-        .eq("email", email)
-        .maybeSingle();
-
-      if (byEmailError) {
-        if (/google_id|schema cache|PGRST204/i.test(byEmailError.message || "")) {
-          return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-            message: `Database is missing Google login columns. ${schemaHint}`,
-          });
-        }
-        throw byEmailError;
-      }
+      const byEmail = await User.findOne({ email }).select(
+        "userid username email google_id profile_picture"
+      );
 
       if (byEmail) {
-        const updates = { google_id: googleId };
+        byEmail.google_id = googleId;
         if (!byEmail.profile_picture && picture) {
-          updates.profile_picture = picture;
+          byEmail.profile_picture = picture;
         }
-
-        const { data: linked, error: linkError } = await supabase
-          .from("users")
-          .update(updates)
-          .eq("userid", byEmail.userid)
-          .select("userid, username, email, google_id, profile_picture")
-          .single();
-
-        if (linkError) {
-          if (/google_id|schema cache|PGRST204/i.test(linkError.message || "")) {
-            return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-              message: `Database is missing Google login columns. ${schemaHint}`,
-            });
-          }
-          throw linkError;
-        }
-        user = linked;
+        await byEmail.save();
+        user = byEmail;
       } else {
         const username = await ensureUniqueUsername(
           makeUsernameFromEmail(email)
         );
-        const { data: created, error: createError } = await supabase
-          .from("users")
-          .insert({
-            username,
-            firstname,
-            lastname,
-            email,
-            password: null,
-            google_id: googleId,
-            profile_picture: picture,
-          })
-          .select("userid, username, email, google_id, profile_picture")
-          .single();
-
-        if (createError) {
-          if (
-            /google_id|null value in column \"password\"|schema cache|PGRST204/i.test(
-              createError.message || ""
-            )
-          ) {
-            return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-              message: `Database is missing Google login columns. ${schemaHint}`,
-            });
-          }
-          throw createError;
-        }
-        user = created;
+        user = await User.create({
+          username,
+          firstname,
+          lastname,
+          email,
+          password: null,
+          google_id: googleId,
+          profile_picture: picture,
+        });
       }
     }
 
@@ -381,21 +316,10 @@ const googleLogin = async (req, res) => {
     });
   } catch (error) {
     console.error("Google login error:", error);
-    if (isRlsError(error)) {
-      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-        message: RLS_FIX_MESSAGE,
-      });
-    }
-    if (/google_id/i.test(error.message || "")) {
-      return res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-        message:
-          "Database is missing google_id. Run server/DB/google_auth.sql in Supabase SQL Editor, then try again.",
-      });
-    }
     if (/invalid_grant|redirect_uri/i.test(error.message || "")) {
       return res.status(StatusCodes.UNAUTHORIZED).json({
         message:
-          "Google OAuth rejected the login code. In Google Cloud Console → Credentials → your Web client, add Authorized JavaScript origins: http://localhost:5173",
+          "Google OAuth rejected the login code. In Google Cloud Console → Credentials → your Web client, add Authorized JavaScript origins for localhost and your Vercel URL.",
       });
     }
     return res.status(StatusCodes.UNAUTHORIZED).json({
@@ -451,20 +375,8 @@ const uploadProfilePicture = async (req, res) => {
     const userid = req.user.userid;
     const profilePictureUrl = `/uploads/profile-pictures/${req.file.filename}`;
 
-    const { data: currentUser, error: findError } = await supabase
-      .from("users")
-      .select("profile_picture")
-      .eq("userid", userid)
-      .maybeSingle();
-
-    if (findError) throw findError;
-
-    const { error: updateError } = await supabase
-      .from("users")
-      .update({ profile_picture: profilePictureUrl })
-      .eq("userid", userid);
-
-    if (updateError) throw updateError;
+    const currentUser = await User.findOne({ userid }).select("profile_picture");
+    await User.updateOne({ userid }, { profile_picture: profilePictureUrl });
 
     if (currentUser?.profile_picture) {
       const oldFilePath = path.join(
@@ -491,14 +403,7 @@ const uploadProfilePicture = async (req, res) => {
 const getProfilePicture = async (req, res) => {
   try {
     const userid = req.user.userid;
-
-    const { data: user, error } = await supabase
-      .from("users")
-      .select("profile_picture")
-      .eq("userid", userid)
-      .maybeSingle();
-
-    if (error) throw error;
+    const user = await User.findOne({ userid }).select("profile_picture");
 
     if (!user) {
       return res.status(StatusCodes.NOT_FOUND).json({
@@ -520,21 +425,8 @@ const getProfilePicture = async (req, res) => {
 const removeProfilePicture = async (req, res) => {
   try {
     const userid = req.user.userid;
-
-    const { data: currentUser, error: findError } = await supabase
-      .from("users")
-      .select("profile_picture")
-      .eq("userid", userid)
-      .maybeSingle();
-
-    if (findError) throw findError;
-
-    const { error: updateError } = await supabase
-      .from("users")
-      .update({ profile_picture: null })
-      .eq("userid", userid);
-
-    if (updateError) throw updateError;
+    const currentUser = await User.findOne({ userid }).select("profile_picture");
+    await User.updateOne({ userid }, { profile_picture: null });
 
     if (currentUser?.profile_picture) {
       const filePath = path.join(
@@ -562,13 +454,9 @@ const forgotPassword = async (req, res) => {
   const { email } = req.body;
 
   try {
-    const { data: user, error: findError } = await supabase
-      .from("users")
-      .select("userid")
-      .eq("email", email)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    const user = await User.findOne({
+      email: String(email).toLowerCase(),
+    }).select("userid");
 
     if (!user) {
       return res.status(StatusCodes.OK).json({
@@ -583,17 +471,15 @@ const forgotPassword = async (req, res) => {
       .update(resetToken)
       .digest("hex");
 
-    const expires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const expires = new Date(Date.now() + 15 * 60 * 1000);
 
-    const { error: updateError } = await supabase
-      .from("users")
-      .update({
+    await User.updateOne(
+      { email: String(email).toLowerCase() },
+      {
         reset_token: hashedToken,
         reset_token_expires: expires,
-      })
-      .eq("email", email);
-
-    if (updateError) throw updateError;
+      }
+    );
 
     const transporter = nodemailer.createTransport({
       host: "mail.birhann.com",
@@ -640,13 +526,9 @@ const resetPassword = async (req, res) => {
   const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
 
   try {
-    const { data: user, error: findError } = await supabase
-      .from("users")
-      .select("userid, reset_token_expires")
-      .eq("reset_token", hashedToken)
-      .maybeSingle();
-
-    if (findError) throw findError;
+    const user = await User.findOne({ reset_token: hashedToken }).select(
+      "userid reset_token_expires"
+    );
 
     const expired =
       !user ||
@@ -661,16 +543,14 @@ const resetPassword = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
 
-    const { error: updateError } = await supabase
-      .from("users")
-      .update({
+    await User.updateOne(
+      { userid: user.userid },
+      {
         password: hashedPassword,
         reset_token: null,
         reset_token_expires: null,
-      })
-      .eq("userid", user.userid);
-
-    if (updateError) throw updateError;
+      }
+    );
 
     res.json({ message: "Password reset successful" });
   } catch (error) {

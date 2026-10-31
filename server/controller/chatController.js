@@ -1,5 +1,5 @@
 import { getAiApiKey, runAiChatCompletion } from "../utils/groqClient.js";
-import supabase from "../DB/dbconfig.js";
+import { ChatHistory } from "../DB/models.js";
 
 function buildAiFailureMessage(error) {
   const failures = error.failures || [];
@@ -17,15 +17,20 @@ function buildAiFailureMessage(error) {
 
   const hasRateLimit = failures.some(
     ({ error: failure }) =>
-      failure.status === 429 || /429|rate limit|quota|resource_exhausted/i.test(failure.message || "")
+      failure.status === 429 ||
+      /429|rate limit|quota|resource_exhausted/i.test(failure.message || "")
   );
   const hasCreditsIssue = failures.some(
     ({ error: failure }) =>
-      failure.status === 403 || /credits|licenses|billing/i.test(failure.message || "")
+      failure.status === 403 ||
+      /credits|licenses|billing/i.test(failure.message || "")
   );
   const hasInvalidKey = failures.some(
     ({ error: failure }) =>
-      failure.status === 401 || /invalid api key|unauthorized|incorrect api key/i.test(failure.message || "")
+      failure.status === 401 ||
+      /invalid api key|unauthorized|incorrect api key/i.test(
+        failure.message || ""
+      )
   );
 
   if (hasRateLimit && hasCreditsIssue) {
@@ -67,16 +72,13 @@ export const getChatResponse = async (req, res) => {
   const { userid } = req.user;
 
   try {
-    const { data: history, error: historyError } = await supabase
-      .from("chat_history")
-      .select("role, content, chatid")
-      .eq("userid", userid)
-      .order("chatid", { ascending: false })
-      .limit(30);
+    const history = await ChatHistory.find({ userid: Number(userid) })
+      .sort({ chatid: -1 })
+      .limit(30)
+      .select("role content chatid")
+      .lean();
 
-    if (historyError) throw historyError;
-
-    const conversationContext = (history || []).reverse();
+    const conversationContext = history.reverse();
 
     const SYSTEM_PROMPT = {
       role: "system",
@@ -97,12 +99,10 @@ export const getChatResponse = async (req, res) => {
 
     const aiResponse = completion.choices[0].message.content;
 
-    const { error: insertError } = await supabase.from("chat_history").insert([
-      { userid, role: "user", content: prompt },
-      { userid, role: "assistant", content: aiResponse },
+    await ChatHistory.create([
+      { userid: Number(userid), role: "user", content: prompt },
+      { userid: Number(userid), role: "assistant", content: aiResponse },
     ]);
-
-    if (insertError) throw insertError;
 
     res.json({ answer: aiResponse });
   } catch (error) {
@@ -110,7 +110,9 @@ export const getChatResponse = async (req, res) => {
     const message = buildAiFailureMessage(error);
     const status =
       error.status ||
-      (error.failures?.some(({ error: failure }) => failure.status === 429) ? 429 : 503);
+      (error.failures?.some(({ error: failure }) => failure.status === 429)
+        ? 429
+        : 503);
 
     res.status(status).json({ error: message });
   }
@@ -119,16 +121,13 @@ export const getChatResponse = async (req, res) => {
 export const getChatHistory = async (req, res) => {
   const { userid } = req.user;
   try {
-    const { data: rows, error } = await supabase
-      .from("chat_history")
-      .select("role, content, chatid")
-      .eq("userid", userid)
-      .order("chatid", { ascending: false })
-      .limit(20);
+    const rows = await ChatHistory.find({ userid: Number(userid) })
+      .sort({ chatid: -1 })
+      .limit(20)
+      .select("role content chatid")
+      .lean();
 
-    if (error) throw error;
-
-    const ordered = (rows || []).reverse();
+    const ordered = rows.reverse();
 
     const formattedHistory = [];
     for (let i = 0; i < ordered.length; i++) {
@@ -153,12 +152,7 @@ export const deleteChatHistory = async (req, res) => {
   const { userid } = req.user;
 
   try {
-    const { error } = await supabase
-      .from("chat_history")
-      .delete()
-      .eq("userid", userid);
-
-    if (error) throw error;
+    await ChatHistory.deleteMany({ userid: Number(userid) });
 
     res.status(200).json({
       message: "Chat history cleared successfully",
